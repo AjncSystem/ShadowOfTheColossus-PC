@@ -14,6 +14,9 @@ Writes two files for the loader:
                    --render WxH (e.g. 3840x1600)  the game renders at this size instead of
                           1920x1080, with its aspect for the cameras (Hor+: a wider view, not a
                           stretched one); PS4 mode only, the PS4 Pro path keeps its sizes
+                   --render window  the size of the game window, known only once bb-probe has
+                          opened it: these writes go to out/render-sites.bin instead, and
+                          bb-probe fills them in from the window (src/render_window.c)
   out/cmdline.bin  the engine command line the game appends to its own (SOTCCMD1,
                    bb-probe --sotc-cmdline): cvars of the Bluepoint engine, e.g.
                    +r_motionBlurEnable=0. Modes that are only cvars:
@@ -138,6 +141,11 @@ RENDER_SITES = [
 ]
 WIDE_ASPECT = (0x00495b3e, 'a', 'c74304398ee33f')  # the display object's aspect (16/9)
 RT_POOL = 0x14280000
+# Render sizes the patches take (the launcher's grid, RENDER_ALIGN; upstream's limits).
+RENDER_MIN, RENDER_MAX, RENDER_ALIGN = (640, 360), (7680, 4320), 8
+# The game's own size (no render size patches) and the base of the per-size values.
+RENDER_BASE = (1920, 1080)
+RENDER_WINDOW = 'window'
 # EU 1.01 / US 1.00: the command line lea and the fps60 site.
 VERSION_CHECKS = [(CMDLINE_LEA, bytes.fromhex('488d352debad00')), (0x01390090, bytes.fromhex('ff25a20567'))]
 CVAR = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*((=[-+.0-9A-Za-z_%]+)|(\([-+.0-9A-Za-z_,% ]*\)))?$')  # NAME=VALUE, NAME(ARGS) or a flag such as nointro
@@ -180,7 +188,7 @@ def is_supported(elf, ph):
 
 def render_pool(w, h):
     """The render target pool for WxH: the PS4 one (1080p) scaled by the pixels, 64 KiB pages."""
-    pool = max(RT_POOL, RT_POOL * w * h // (1920 * 1080))
+    pool = max(RT_POOL, RT_POOL * w * h // (RENDER_BASE[0] * RENDER_BASE[1]))
     return (pool + 0xffff) & ~0xffff
 
 
@@ -189,38 +197,31 @@ def is_wide(w, h):
     return w * 9 > h * 16 * 1.02
 
 
-def render_patches(elf, ph, size):
-    """The writes for render size WxH; SystemExit when a site does not hold the expected bytes."""
-    match = re.fullmatch(r'(\d+)x(\d+)', size)
-    if not match:
-        raise SystemExit(f'bad render size {size!r} (WxH, e.g. 3840x1600)')
-    w, h = int(match[1]), int(match[2])
-    if not (640 <= w <= 7680 and 360 <= h <= 4320) or w % 8 or h % 8:
-        raise SystemExit(f'render size {size}: 640x360 to 7680x4320, multiples of 8')
-    values = {'W': struct.pack('<I', w), 'H': struct.pack('<I', h), 'w': struct.pack('<f', w),
-              'h': struct.pack('<f', h), 'w2': struct.pack('<f', w / 2), 'h2': struct.pack('<f', h / 2),
-              'a': struct.pack('<f', w / h), 'P': struct.pack('<I', render_pool(w, h)),
-              'v': struct.pack('<f', 1080 * w / h)}
-    writes = []
+def render_values(w, h):
+    """The bytes each kind of render size site gets for WxH (src/render_window.c computes the same)."""
+    return {'W': struct.pack('<I', w), 'H': struct.pack('<I', h), 'w': struct.pack('<f', w),
+            'h': struct.pack('<f', h), 'w2': struct.pack('<f', w / 2), 'h2': struct.pack('<f', h / 2),
+            'a': struct.pack('<f', w / h), 'P': struct.pack('<I', render_pool(w, h)),
+            'v': struct.pack('<f', RENDER_BASE[1] * w / h)}
+
+
+def render_sites(elf, ph):
+    """(image offset, kind) of every render size write, after checking each site's original bytes;
+    the display object's aspect (WIDE_ASPECT) has the kind 'A': written only when the size is wide
+    (aspect_switch). SystemExit when a site does not hold the expected bytes."""
     # SOTC_RENDER_KEEP=<addr>,<addr>: sites left at the 1920x1080 value (finding the HUD's sites,
     # #301: health and stamina bars stretched in 21:9).
     keep = {int(a, 16) for a in os.environ.get('SOTC_RENDER_KEEP', '').replace(' ', ',').split(',') if a}
-    sites = list(RENDER_SITES)
-    # The display object's aspect also sets the 3D scene's: left at 16:9 (C2, for #301) the scene
-    # was the 16:9 image stretched sideways in 21:9 and 32:9 (#327, #331, #341; the moon of the
-    # opening is not round). On by default above 16:9; the health bar's grey stub in 21:9 (#301)
-    # comes back with it. SOTC_WIDE_ASPECT=0 keeps 16:9 (stretched scene, no stub).
-    if os.environ.get('SOTC_WIDE_ASPECT', '1' if is_wide(w, h) else '0') == '1':
-        sites.append(WIDE_ASPECT)
-    for address, kind, original in sites:
+    sites = []
+    for address, kind, original in [*RENDER_SITES, (WIDE_ASPECT[0], 'A', WIDE_ASPECT[2])]:
         original = bytes.fromhex(original)
         if image_bytes(elf, ph, address - BASE, len(original)) != original:
             raise SystemExit(f'render size: unexpected bytes at {address:#x}')
         if address in keep:
             print(f'Render size: {address:#x} kept at 1920x1080')
             continue
-        data = values[kind]
-        writes.append((address - BASE + len(original) - len(data), data))
+        length = 4  # every value is 4 bytes, at the end of its instruction or table entry
+        sites.append((address - BASE + len(original) - length, kind))
     # SOTC_RENDER_EXTRA=<addr>,<addr>: more 4-byte floats of 1920/960/1080/540 to scale (finding
     # the stamina bar's site, #301).
     extra = {1920.0: 'w', 960.0: 'w2', 1080.0: 'h', 540.0: 'h2'}
@@ -231,9 +232,60 @@ def render_patches(elf, ph, size):
         current = struct.unpack('<f', image_bytes(elf, ph, address - BASE, 4))[0]
         if current not in extra:
             raise SystemExit(f'render size: {address:#x} holds {current}, not 1920/960/1080/540')
-        writes.append((address - BASE, values[extra[current]]))
+        sites.append((address - BASE, extra[current]))
         print(f'Render size: {address:#x} {current:g} scaled too')
+    return sites
+
+
+def aspect_switch(w, h):
+    """Whether the display aspect is written for WxH: the display object's aspect also sets the 3D
+    scene's. Left at 16:9 (C2, for #301) the scene was the 16:9 image stretched sideways in 21:9
+    and 32:9 (#327, #331, #341; the moon of the opening is not round): on by default above 16:9,
+    and the health bar's grey stub in 21:9 (#301) comes back with it; SOTC_WIDE_ASPECT=0 keeps
+    16:9 (stretched scene, no stub)."""
+    return os.environ.get('SOTC_WIDE_ASPECT', '1' if is_wide(w, h) else '0') == '1'
+
+
+def parse_render_size(size):
+    match = re.fullmatch(r'(\d+)x(\d+)', size)
+    if not match:
+        raise SystemExit(f'bad render size {size!r} (WxH, e.g. 3840x1600)')
+    w, h = int(match[1]), int(match[2])
+    if not (RENDER_MIN[0] <= w <= RENDER_MAX[0] and RENDER_MIN[1] <= h <= RENDER_MAX[1]) or w % RENDER_ALIGN or h % RENDER_ALIGN:
+        raise SystemExit(f'render size {size}: {RENDER_MIN[0]}x{RENDER_MIN[1]} to {RENDER_MAX[0]}x{RENDER_MAX[1]}, '
+                         f'multiples of {RENDER_ALIGN}')
+    return w, h
+
+
+def render_patches(elf, ph, size):
+    """The writes for render size WxH; SystemExit when a site does not hold the expected bytes."""
+    w, h = parse_render_size(size)
+    values = render_values(w, h)
+    aspect = aspect_switch(w, h)
+    writes = []
+    for offset, kind in render_sites(elf, ph):
+        if kind == 'A':
+            if aspect:
+                writes.append((offset, values['a']))
+        else:
+            writes.append((offset, values[kind]))
     return writes
+
+
+def render_table(elf, ph):
+    """--render window: out/render-sites.bin, the render size writes for bb-probe to fill in once
+    the game window exists (src/runtime_render_window.c, which also picks the render size). Little
+    endian: 'SOTCRS01'; the render target pool at the game's own size, the pixels above which the
+    texture pool reserve goes to 0 (cmdline-large.bin), the smallest and largest render size, its
+    grid and the game's own size; then the sites (count, then image offset and kind, 4 bytes, NUL
+    padded)."""
+    sites = render_sites(elf, ph)
+    blob = struct.pack('<8sQQ', b'SOTCRS01', RT_POOL, LOW_MEM_PIXELS)
+    blob += struct.pack('<7Q', *RENDER_MIN, *RENDER_MAX, RENDER_ALIGN, *RENDER_BASE)
+    blob += struct.pack('<Q', len(sites))
+    for offset, kind in sites:
+        blob += struct.pack('<Q4s', offset, kind.encode('ascii'))
+    return blob
 
 
 def main():
@@ -242,7 +294,8 @@ def main():
     parser.add_argument('--out', type=Path, default=Path(__file__).resolve().parent.parent / 'out')
     parser.add_argument('--modes', default='', help='comma-separated: ' + ', '.join([*MODES, *CVAR_MODES]))
     parser.add_argument('--cvars', default='', help='engine cvars NAME=VALUE separated by spaces')
-    parser.add_argument('--render', default='', help='render size WxH instead of 1920x1080, e.g. 3840x1600')
+    parser.add_argument('--render', default='', help='render size WxH instead of 1920x1080, e.g. 3840x1600, or '
+                        'window (the game window\'s, set by bb-probe)')
     args = parser.parse_args()
     elf, _, ph, _, _ = parse_self((args.game / 'eboot.bin').read_bytes())
     supported = is_supported(elf, ph)
@@ -258,7 +311,16 @@ def main():
         writes += [(address - BASE, data) for address, _, data in MODES.get(mode, [])]
         cvars += CVAR_MODES.get(mode, [])
         print(f'Mode {mode}: on')
-    if args.render and args.render != '1920x1080':
+    table = args.out / 'render-sites.bin'
+    large_cmdline = False
+    if args.render == RENDER_WINDOW:
+        if supported:
+            table.write_bytes(render_table(elf, ph))
+            print('Render size: the game window\'s (bb-probe)')
+            large_cmdline = (POOL_FIX[0] - BASE, POOL_FIX[2]) in writes
+        else:
+            print(f'Render size: this eboot is not {SUPPORTED}, the game window\'s size is not applied')
+    elif args.render and args.render != '1920x1080':
         if supported:
             writes += render_patches(elf, ph, args.render)
             print(f'Render size {args.render}: on')
@@ -288,6 +350,8 @@ def main():
         if not CVAR.match(item):
             raise SystemExit(f'bad cvar {item!r} (NAME=VALUE or NAME)')
         cvars.append(item)
+    if args.render != RENDER_WINDOW or not supported:
+        table.unlink(missing_ok=True)
     blob = struct.pack('<8sQQ', b'BBPATCH2', BASE, len(writes))
     for offset, data in writes:
         blob += struct.pack('<QQ', offset, len(data)) + data
@@ -298,6 +362,14 @@ def main():
         cmdline.write_bytes(struct.pack('<8sQ', b'SOTCCMD1', CMDLINE_LEA - BASE) + text.encode('ascii'))
     elif cmdline.exists():
         cmdline.unlink()
+    # The game window's size: above LOW_MEM_PIXELS bb-probe takes this command line instead, with
+    # the texture pool reserve at 0 as for a fixed render size that large.
+    large = args.out / 'cmdline-large.bin'
+    if large_cmdline and not reserve_off:
+        text = ' '.join([CMDLINE_ORIGINAL, *('+' + c for c in cvars), '+texturePoolReserveSystemMemMiBs=0'])
+        large.write_bytes(struct.pack('<8sQ', b'SOTCCMD1', CMDLINE_LEA - BASE) + text.encode('ascii'))
+    elif large.exists():
+        large.unlink()
 
 
 if __name__ == '__main__':

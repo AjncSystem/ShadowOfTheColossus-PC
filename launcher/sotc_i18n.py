@@ -5,6 +5,7 @@ key list with tools/launcher_i18n_extract.py after changing texts."""
 
 TRANSLATIONS = {
     'es': {
+        "Tamanho da janela": "Tamaño de la ventana",
         "Espaço / Space": "✕",
         "1 / 3": "L1 / R1",
         "R / F": "L2 / R2",
@@ -231,6 +232,7 @@ TRANSLATIONS = {
         "O jogo está rodando.": "El juego está en ejecución.",
     },
     'zh': {
+        "Tamanho da janela": "窗口大小",
         "Espaço / Space": "✕",
         "1 / 3": "L1 / R1",
         "R / F": "L2 / R2",
@@ -457,6 +459,7 @@ TRANSLATIONS = {
         "O jogo está rodando.": "游戏正在运行。",
     },
     'ko': {
+        "Tamanho da janela": "창 크기",
         "Espaço / Space": "✕",
         "1 / 3": "L1 / R1",
         "R / F": "L2 / R2",
@@ -683,6 +686,7 @@ TRANSLATIONS = {
         "O jogo está rodando.": "게임이 실행 중입니다.",
     },
     'ru': {
+        "Tamanho da janela": "Размер окна",
         "Espaço / Space": "✕",
         "1 / 3": "L1 / R1",
         "R / F": "L2 / R2",

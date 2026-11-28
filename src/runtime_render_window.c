@@ -21,7 +21,10 @@ int render_window_load(const char *path, RenderWindowTable *t, char *error, size
         ok = !read_u64(f, &t->sites[i].offset) && fread(t->sites[i].kind, 1, 4, f) == 4;
         t->sites[i].kind[4] = 0;
     }
-    ok = ok && fgetc(f) == EOF;
+    ok = ok && !read_u64(f, &t->vert_plus_offset) && !read_u64(f, &t->code_size) &&
+         t->code_size <= RENDER_WINDOW_MAX_CODE && fread(t->code, 1, t->code_size, f) == t->code_size &&
+         !read_u64(f, &t->add_at) && !read_u64(f, &t->invk_at) && t->add_at + 4 <= t->code_size &&
+         t->invk_at + 4 <= t->code_size && fgetc(f) == EOF;
     if (f) fclose(f);
     if (!ok) snprintf(error, error_size, "bad render size table %s (run scripts/sotc_modes.py --render window)", path);
     return ok ? 0 : -1;
@@ -31,9 +34,14 @@ int render_window_is_wide(const RenderWindowTable *t, int w, int h) {
     return (double)w * (double)t->base_h > (double)h * (double)t->base_w * 1.02;
 }
 
-int render_window_aspect(const RenderWindowTable *t, int w, int h) {
-    const char *wa = getenv("SOTC_WIDE_ASPECT");
-    return wa ? !strcmp(wa, "1") : render_window_is_wide(t, w, h);
+int render_window_is_tall(const RenderWindowTable *t, int w, int h) {
+    return (double)h * (double)t->base_w > (double)w * (double)t->base_h * 1.02;
+}
+
+void render_window_switches(const RenderWindowTable *t, int w, int h, int *aspect, int *vert_plus) {
+    const char *vp = getenv("SOTC_VERT_PLUS"), *wa = getenv("SOTC_WIDE_ASPECT");
+    *vert_plus = render_window_is_tall(t, w, h) && !(vp && strcmp(vp, "1"));
+    *aspect = wa ? !strcmp(wa, "1") : render_window_is_wide(t, w, h) || *vert_plus;
 }
 
 /* The launcher's render_size: a size off the grid renders at the largest size of the same aspect
@@ -106,7 +114,7 @@ static int value(const RenderWindowTable *t, const char *kind, int w, int h, uns
     return 0;
 }
 
-size_t render_window_writes(const RenderWindowTable *t, int w, int h, int aspect,
+size_t render_window_writes(const RenderWindowTable *t, int w, int h, int aspect, int vert_plus,
                             RenderWindowWrite *out, size_t max) {
     size_t n = 0;
     for (uint64_t i = 0; i < t->count && n < max; ++i) {
@@ -114,6 +122,18 @@ size_t render_window_writes(const RenderWindowTable *t, int w, int h, int aspect
         out[n].offset = t->sites[i].offset;
         out[n].size = 4;
         if (value(t, t->sites[i].kind, w, h, out[n].data)) continue;
+        ++n;
+    }
+    if (vert_plus && n < max) {
+        /* sotc_modes.py vert_plus_patch: ADD = 4 - bits(A), INVK = A * 9/16 (as a float). */
+        const float a = (float)((double)w / h);
+        uint32_t bits;
+        memcpy(&bits, &a, 4);
+        out[n].offset = t->vert_plus_offset;
+        out[n].size = t->code_size;
+        memcpy(out[n].data, t->code, t->code_size);
+        put_u32(out[n].data + t->add_at, 4u - bits);
+        put_f32(out[n].data + t->invk_at, (double)w / h * t->base_h / t->base_w);
         ++n;
     }
     return n;

@@ -140,6 +140,26 @@ RENDER_SITES = [
     (0x00920309, 'v', 'c78560feffff0000f044'),
 ]
 WIDE_ASPECT = (0x00495b3e, 'a', 'c74304398ee33f')  # the display object's aspect (16/9)
+# sotc: Vert+ for windows taller than 16:9. The camera projection (0x5580a0: out, &fov, reversed
+# depth flag, aspect, near, far) builds m11 = 1/tan(fov/2) and m00 = m11/aspect from a vertical
+# FOV, so a narrower aspect keeps the height and loses the sides (Hor-). It is rewritten in place
+# (same prologue, 174 of its 192 bytes): the depth terms are stored before the tan call, and when
+# the aspect is the window's (within 4 ulps; the main camera passes the display object's aspect)
+# m11 = (A*9/16)/tan(fov/2), so m00 = 1/((16/9)*tan(fov/2)): the horizontal view of 16:9, with
+# more above and below. Other aspects (light and probe cameras) keep the original matrix.
+VERT_PLUS_AT = 0x005580a0
+VERT_PLUS_ORIGINAL = (
+    '554889e54156534883ec10c5fa1155e8c5fa114decc5fa1145e44189d64889fbc5fa1006c5fa5905402ce500'
+    'e83f73e300c5fa100d372ce5004584f6c5f25ec0c5fa5e55e47414c5fa1065e8c5fa106decc5d25cccc5d25ed9'
+    'eb12c5fa1065e8c5fa106decc5da5ccdc5da5ed9c5d259e4c5d85725172ce500c5fa1113c5e857d24889d8c5f8'
+    '115304c5fa114314c5f8115318c5fa115b2848c7432c0000803fc7433400000000c5da5ec9c5fa114b38c7433c'
+    '000000004883c4105b415e5dc3')
+# {ADD} = 4 - bits(A), {INVK} = A*9/16 (float). Source: scripts/sotc_vertplus.S.
+VERT_PLUS_CODE = (
+    '554889e54156534883ec104889fbc5fa1145e484d2740ac5f25cdac5f25ee3eb08c5ea5cd9c5ea5ee3c5f259ea'
+    'c5d0572d5b2ce500c5d25eebc5fa116328c5fa116b38c5e857d2c5f8115304c5f811531848c7432c0000803f'
+    '31c9894b34894b3cc5fa1006c5fa5905ff2be500e8fe72e300c5fa100df62be5008b45e405{ADD}83f8087709'
+    'b8{INVK}c5f96ec8c5f25ec0c5fa114314c5fa5e45e4c5fa11034889d84883c4105b415e5dc3')
 RT_POOL = 0x14280000
 # Render sizes the patches take (the launcher's grid, RENDER_ALIGN; upstream's limits).
 RENDER_MIN, RENDER_MAX, RENDER_ALIGN = (640, 360), (7680, 4320), 8
@@ -197,6 +217,19 @@ def is_wide(w, h):
     return w * 9 > h * 16 * 1.02
 
 
+def is_tall(w, h):
+    """True for a WxH taller than 16:9 by more than 2% (Vert+)."""
+    return h * 16 > w * 9 * 1.02
+
+
+def vert_plus_patch(w, h):
+    """The projection rewrite for a WxH window (VERT_PLUS_AT), padded with int3."""
+    bits = struct.unpack('<I', struct.pack('<f', w / h))[0]
+    code = bytes.fromhex(VERT_PLUS_CODE.format(ADD=struct.pack('<I', (4 - bits) & 0xffffffff).hex(),
+                                               INVK=struct.pack('<f', w / h * RENDER_BASE[1] / RENDER_BASE[0]).hex()))
+    return code + b'\xcc' * (len(bytes.fromhex(VERT_PLUS_ORIGINAL)) - len(code))
+
+
 def render_values(w, h):
     """The bytes each kind of render size site gets for WxH (src/render_window.c computes the same)."""
     return {'W': struct.pack('<I', w), 'H': struct.pack('<I', h), 'w': struct.pack('<f', w),
@@ -207,8 +240,8 @@ def render_values(w, h):
 
 def render_sites(elf, ph):
     """(image offset, kind) of every render size write, after checking each site's original bytes;
-    the display object's aspect (WIDE_ASPECT) has the kind 'A': written only when the size is wide
-    (aspect_switch). SystemExit when a site does not hold the expected bytes."""
+    the display object's aspect (WIDE_ASPECT) has the kind 'A': written only when the size is wide,
+    or tall with Vert+ (aspect_switch). SystemExit when a site does not hold the expected bytes."""
     # SOTC_RENDER_KEEP=<addr>,<addr>: sites left at the 1920x1080 value (finding the HUD's sites,
     # #301: health and stamina bars stretched in 21:9).
     keep = {int(a, 16) for a in os.environ.get('SOTC_RENDER_KEEP', '').replace(' ', ',').split(',') if a}
@@ -234,16 +267,23 @@ def render_sites(elf, ph):
             raise SystemExit(f'render size: {address:#x} holds {current}, not 1920/960/1080/540')
         sites.append((address - BASE, extra[current]))
         print(f'Render size: {address:#x} {current:g} scaled too')
+    original = bytes.fromhex(VERT_PLUS_ORIGINAL)
+    if image_bytes(elf, ph, VERT_PLUS_AT - BASE, len(original)) != original:
+        raise SystemExit(f'render size: unexpected bytes at {VERT_PLUS_AT:#x}')
     return sites
 
 
 def aspect_switch(w, h):
-    """Whether the display aspect is written for WxH: the display object's aspect also sets the 3D
-    scene's. Left at 16:9 (C2, for #301) the scene was the 16:9 image stretched sideways in 21:9
-    and 32:9 (#327, #331, #341; the moon of the opening is not round): on by default above 16:9,
-    and the health bar's grey stub in 21:9 (#301) comes back with it; SOTC_WIDE_ASPECT=0 keeps
-    16:9 (stretched scene, no stub)."""
-    return os.environ.get('SOTC_WIDE_ASPECT', '1' if is_wide(w, h) else '0') == '1'
+    """(display aspect written, Vert+ written) for WxH: the display object's aspect also sets the
+    3D scene's. Left at 16:9 (C2, for #301) the scene was the 16:9 image stretched sideways in
+    21:9 and 32:9 (#327, #331, #341; the moon of the opening is not round): on by default above
+    16:9, and the health bar's grey stub in 21:9 (#301) comes back with it; SOTC_WIDE_ASPECT=0
+    keeps 16:9 (stretched scene, no stub). Taller than 16:9 the display aspect follows the size
+    too, with the projection kept at the 16:9 horizontal view (Vert+, VERT_PLUS_AT); left at 16:9
+    the scene was the 16:9 image squeezed sideways. SOTC_VERT_PLUS=0 keeps the squeeze."""
+    vert_plus = is_tall(w, h) and os.environ.get('SOTC_VERT_PLUS', '1') == '1'
+    aspect = os.environ.get('SOTC_WIDE_ASPECT', '1' if is_wide(w, h) or vert_plus else '0') == '1'
+    return aspect, vert_plus
 
 
 def parse_render_size(size):
@@ -261,7 +301,7 @@ def render_patches(elf, ph, size):
     """The writes for render size WxH; SystemExit when a site does not hold the expected bytes."""
     w, h = parse_render_size(size)
     values = render_values(w, h)
-    aspect = aspect_switch(w, h)
+    aspect, vert_plus = aspect_switch(w, h)
     writes = []
     for offset, kind in render_sites(elf, ph):
         if kind == 'A':
@@ -269,6 +309,9 @@ def render_patches(elf, ph, size):
                 writes.append((offset, values['a']))
         else:
             writes.append((offset, values[kind]))
+    if vert_plus:
+        writes.append((VERT_PLUS_AT - BASE, vert_plus_patch(w, h)))
+        print(f'Render size: Vert+ for {w}x{h}')
     return writes
 
 
@@ -278,13 +321,19 @@ def render_table(elf, ph):
     endian: 'SOTCRS01'; the render target pool at the game's own size, the pixels above which the
     texture pool reserve goes to 0 (cmdline-large.bin), the smallest and largest render size, its
     grid and the game's own size; then the sites (count, then image offset and kind, 4 bytes, NUL
-    padded)."""
+    padded); then the Vert+ rewrite (image offset, the code with ADD and INVK at 0, and their
+    positions)."""
     sites = render_sites(elf, ph)
     blob = struct.pack('<8sQQ', b'SOTCRS01', RT_POOL, LOW_MEM_PIXELS)
     blob += struct.pack('<7Q', *RENDER_MIN, *RENDER_MAX, RENDER_ALIGN, *RENDER_BASE)
     blob += struct.pack('<Q', len(sites))
     for offset, kind in sites:
         blob += struct.pack('<Q4s', offset, kind.encode('ascii'))
+    code = VERT_PLUS_CODE.format(ADD='{ADD}', INVK='{INVK}')
+    add, invk = code.index('{ADD}') // 2, code.replace('{ADD}', '00000000').index('{INVK}') // 2
+    template = bytes.fromhex(code.replace('{ADD}', '00000000').replace('{INVK}', '00000000'))
+    template += b'\xcc' * (len(bytes.fromhex(VERT_PLUS_ORIGINAL)) - len(template))
+    blob += struct.pack('<QQ', VERT_PLUS_AT - BASE, len(template)) + template + struct.pack('<QQ', add, invk)
     return blob
 
 

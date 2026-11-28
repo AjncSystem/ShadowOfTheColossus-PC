@@ -2229,9 +2229,10 @@ static void apply_render_window(const char *patch_file, Segment *segments, uint6
     char render[32];
     snprintf(render,sizeof(render),"%dx%d",rw,rh);
     set_env("SOTC_RENDER_RES",render);
-    const int aspect=render_window_aspect(&table,rw,rh);
-    static RenderWindowWrite writes[RENDER_WINDOW_MAX_SITES];
-    const size_t n=render_window_writes(&table,rw,rh,aspect,writes,RENDER_WINDOW_MAX_SITES);
+    int aspect=0, vert_plus=0;
+    render_window_switches(&table,rw,rh,&aspect,&vert_plus);
+    static RenderWindowWrite writes[RENDER_WINDOW_MAX_SITES+1];
+    const size_t n=render_window_writes(&table,rw,rh,aspect,vert_plus,writes,RENDER_WINDOW_MAX_SITES+1);
     uint64_t bytes=0;
     for (size_t i=0;i<n;++i) {
         if (!mapped(segments,ns,writes[i].offset,writes[i].size)) fail("render size write outside the image");
@@ -2244,7 +2245,7 @@ static void apply_render_window(const char *patch_file, Segment *segments, uint6
     FILE *large=(uint64_t)rw*(uint64_t)rh>table.low_mem_pixels ? fopen(large_path,"rb") : NULL;
     if (large) { fclose(large); *cmdline=large_path; }
     printf("SOTC window %s: render size %s%s%s, %zu writes, %" PRIu64 " bytes\n",size,render,
-           aspect ? ", wide aspect" : "",large ? ", texture pool reserve 0" : "",n,bytes);
+           vert_plus ? ", Vert+" : aspect ? ", wide aspect" : "",large ? ", texture pool reserve 0" : "",n,bytes);
 }
 /* Restarts the game through run.sh (the settings menu: a new render resolution is a patch
  * applied at start). Descriptors are closed first so the old GPU device and its memory are

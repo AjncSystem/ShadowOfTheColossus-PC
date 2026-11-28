@@ -1,4 +1,5 @@
-"""Render size patches (sotc_modes.py --render): the display object's aspect above 16:9."""
+"""Render size patches (sotc_modes.py --render): the display object's aspect away from 16:9, and
+the Vert+ projection below it."""
 from paths import ROOT  # noqa: F401
 import os
 import struct
@@ -12,6 +13,7 @@ import sotc_modes
 
 ORIGINALS = {address: bytes.fromhex(original)
              for address, _, original in [*sotc_modes.RENDER_SITES, sotc_modes.WIDE_ASPECT]}
+ORIGINALS[sotc_modes.VERT_PLUS_AT] = bytes.fromhex(sotc_modes.VERT_PLUS_ORIGINAL)
 
 
 def fake_image_bytes(elf, ph, vaddr, length):
@@ -33,6 +35,23 @@ def aspect_write(size, env):
     return struct.unpack('<f', writes[at])[0] if at in writes else None
 
 
+def vert_plus_write(size, env):
+    """The projection rewrite written for size, None when it is not."""
+    return render_writes(size, env).get(sotc_modes.VERT_PLUS_AT - sotc_modes.BASE)
+
+
+def projection(code, fov, aspect):
+    """m00 and m11 of the projection the rewrite computes for a vertical FOV (radians) and an
+    aspect, from the two constants vert_plus_patch puts in it (an emulation, not a disassembly)."""
+    import math
+    add = struct.unpack('<I', code[code.index(bytes.fromhex('8b45e405')) + 4:][:4])[0]
+    invk = struct.unpack('<f', code[code.index(bytes.fromhex('8b45e405')) + 14:][:4])[0]
+    bits = struct.unpack('<I', struct.pack('<f', aspect))[0]
+    t = math.tan(fov / 2)
+    m11 = (invk if (bits + add) & 0xffffffff <= 8 else 1.0) / t
+    return m11 / aspect, m11
+
+
 class WideAspectTest(unittest.TestCase):
     def test_wide_renders_patch_the_display_aspect(self):
         # Left at 16:9 the 3D scene was stretched sideways (#327, #331, #341).
@@ -40,13 +59,41 @@ class WideAspectTest(unittest.TestCase):
             w, h = map(int, size.split('x'))
             self.assertAlmostEqual(aspect_write(size, {}), w / h, places=5, msg=size)
 
-    def test_16_9_and_narrower_keep_it(self):
-        for size in ('2560x1440', '3840x2160', '1920x1200', '1704x960'):
+    def test_16_9_keeps_it(self):
+        for size in ('1920x1080', '2560x1440', '3840x2160', '1704x960', '2448x1376'):
             self.assertIsNone(aspect_write(size, {}), size)
+            self.assertIsNone(vert_plus_write(size, {}), size)
+
+    def test_wide_has_no_vert_plus(self):
+        for size in ('2560x1080', '5120x1440'):
+            self.assertIsNone(vert_plus_write(size, {}), size)
+
+    def test_tall_renders_get_vert_plus(self):
+        # Taller than 16:9 the display aspect follows the window and the projection keeps the 16:9
+        # horizontal view: left at 16:9 the scene was the 16:9 image squeezed sideways.
+        for size in ('1920x1200', '2448x1848', '1600x1200', '1240x1080', '640x480', '1080x1920'):
+            w, h = map(int, size.split('x'))
+            self.assertAlmostEqual(aspect_write(size, {}), w / h, places=5, msg=size)
+            code = vert_plus_write(size, {})
+            self.assertEqual(len(code), len(bytes.fromhex(sotc_modes.VERT_PLUS_ORIGINAL)), size)
+
+    def test_vert_plus_keeps_the_16_9_horizontal_view(self):
+        import math
+        fov = math.radians(50)
+        wide_m00 = 1 / math.tan(fov / 2) / (16 / 9)
+        for size in ('2448x1848', '1600x1200', '1080x1920'):
+            w, h = map(int, size.split('x'))
+            m00, m11 = projection(vert_plus_write(size, {}), fov, w / h)
+            self.assertAlmostEqual(m00, wide_m00, places=5, msg=size)  # same left and right edges
+            self.assertLess(m11, 1 / math.tan(fov / 2), size)            # more above and below
+            # Another camera's aspect (lights, probes) keeps the original matrix.
+            m00, m11 = projection(vert_plus_write(size, {}), fov, 1.0)
+            self.assertAlmostEqual(m11, 1 / math.tan(fov / 2), places=5, msg=size)
 
     def test_switch(self):
         self.assertIsNone(aspect_write('2560x1080', {'SOTC_WIDE_ASPECT': '0'}))
-        self.assertAlmostEqual(aspect_write('1920x1200', {'SOTC_WIDE_ASPECT': '1'}), 1.6, places=5)
+        self.assertIsNone(aspect_write('1920x1200', {'SOTC_VERT_PLUS': '0'}))
+        self.assertIsNone(vert_plus_write('1920x1200', {'SOTC_VERT_PLUS': '0'}))
 
 
 def window_table():

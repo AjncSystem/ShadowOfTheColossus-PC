@@ -14,9 +14,10 @@ int main(int argc, char **argv) {
     int rw = 0, rh = 0;
     if (!render_window_size(&table, w, h, argc > 4 ? atof(argv[4]) : 1.0, &rw, &rh)) { printf("render none\n"); return 0; }
     printf("render %dx%d\n", rw, rh);
-    const int aspect = render_window_aspect(&table, rw, rh);
-    static RenderWindowWrite writes[RENDER_WINDOW_MAX_SITES];
-    const size_t n = render_window_writes(&table, rw, rh, aspect, writes, RENDER_WINDOW_MAX_SITES);
+    int aspect = 0, vert_plus = 0;
+    render_window_switches(&table, rw, rh, &aspect, &vert_plus);
+    static RenderWindowWrite writes[RENDER_WINDOW_MAX_SITES + 1];
+    const size_t n = render_window_writes(&table, rw, rh, aspect, vert_plus, writes, RENDER_WINDOW_MAX_SITES + 1);
     for (size_t i = 0; i < n; ++i) {
         printf("%llu ", (unsigned long long)writes[i].offset);
         for (uint64_t b = 0; b < writes[i].size; ++b) printf("%02x", writes[i].data[b]);

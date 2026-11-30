@@ -45,8 +45,17 @@ cp -r glyphs "$dest/"
 for exe in bb-probe.exe bb-gpu-capabilities.exe; do
     llvm-strip --strip-debug -o "$dest/bin/$exe" "out/$exe"
 done
+# sotc: SOTC_FFMPEG_BIN=<folder> (the bin of packaging/linux/build_ffmpeg.sh's minimal FFmpeg, a path
+# without spaces): its DLLs instead of MSYS2's full FFmpeg, which pulls ~90 more DLLs (encoders,
+# TLS, SVG...) the game never loads: the game only decodes its MP4 videos. The exe must be built
+# against it (PKG_CONFIG_PATH=<prefix>/lib/pkgconfig).
+ffmpeg_bin=${SOTC_FFMPEG_BIN:-}
+if [[ -n $ffmpeg_bin ]]; then
+    export PATH="$ffmpeg_bin:$PATH"
+    echo "FFmpeg: minimal build from $ffmpeg_bin"
+fi
 # Every DLL the loader takes from the CLANG64 tree (SDL3, FFmpeg, Vulkan loader, ...).
-ldd "$dest/bin/bb-probe.exe" "$dest/bin/bb-gpu-capabilities.exe" | awk '/\/clang64\/bin\// {print $3}' | sort -u | while read -r dll; do
+ldd "$dest/bin/bb-probe.exe" "$dest/bin/bb-gpu-capabilities.exe" | awk -v ff="${ffmpeg_bin:-//none//}" '/\/clang64\/bin\// || index($3, ff) == 1 {print $3}' | sort -u | while read -r dll; do
     cp -u "$dll" "$dest/bin/"
 done
 # DLSS Frame Generation (RTX 40/50): the official NVIDIA Streamline runtime next to bb-probe.exe,

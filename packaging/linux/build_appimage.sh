@@ -5,9 +5,11 @@
 #   bash packaging/linux/build_appimage.sh
 # The AppImage carries the loader, the GPU library, the preparation scripts, the launcher with
 # this machine's Python and Tcl/Tk (so the host needs neither) and every library they use except
-# the base system every desktop has (glibc, libstdc++, the Vulkan loader, fontconfig and
+# the base system every desktop has (glibc, the Vulkan loader, fontconfig and
 # freetype, which read the host's own font setup, and the libraries of the host's graphics driver
-# and sound server: Wayland, X11/xcb, libdrm, gbm, expat, zlib, zstd, PipeWire, ALSA). It never contains game or Sony files: the
+# and sound server: Wayland, X11/xcb, libdrm, gbm, expat, zlib, zstd, PipeWire, ALSA). The build
+# compiler's libstdc++ and libgcc_s come along in lib/compat-*, used only where the host's are
+# older (AppRun). It never contains game or Sony files: the
 # user points it at their own dump and sound modules on first start (packaging/linux/AppRun).
 # Tools: patchelf, python3 with Tk (apt install python3-tk, dnf install python3-tkinter), and
 # appimagetool (APPIMAGETOOL=path, else downloaded into out/tools).
@@ -100,6 +102,21 @@ patchelf --set-rpath '$ORIGIN/../../lib' "$python/bin/python3"
 for module in "$stdlib"/lib-dynload/*.so; do patchelf --set-rpath '$ORIGIN/../../../../lib' "$module"; done
 for module in "$pil"/*.so; do patchelf --set-rpath '$ORIGIN/../../../../../lib' "$module"; done
 for library in "$app"/lib/*; do patchelf --set-rpath '$ORIGIN' "$library"; done
+# The build compiler's libstdc++ and libgcc_s (GCC 14 on the CI runner), each in a folder of its
+# own outside the rpath. AppRun puts a folder first in LD_LIBRARY_PATH only when the host's copy is
+# older (Ubuntu 22.04, Debian 12, an older SteamOS); a newer host copy always wins, since the
+# host's Vulkan driver and Mesa, loaded into the same process, may need it. After the loops above:
+# they would try to strip and patch these folders.
+compat() {  # $1 = soname, $2 = folder under lib/
+    local path
+    path=$(ldd out/bb-probe out/gpu/libbbgpu.so | awk -v n="$1" '$1 == n && $3 ~ /^\// {print $3; exit}')
+    [[ -n $path ]] || { echo "$1: not found by ldd" >&2; exit 1; }
+    mkdir -p "$app/lib/$2"
+    cp -L "$path" "$app/lib/$2/$1"
+    strip --strip-unneeded "$app/lib/$2/$1"
+}
+compat libstdc++.so.6 compat-libstdc++
+compat libgcc_s.so.1 compat-libgcc_s
 
 install -m644 launcher/sotc.png "$appdir/sotc-pc.png"
 cat > "$appdir/sotc-pc.desktop" <<'EOF'

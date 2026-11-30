@@ -1,6 +1,8 @@
-# sotc: builds and tests the Linux port on Ubuntu 24.04 (glibc 2.39 for broad distro and
-# SteamOS/Steam Deck compatibility), and on releases or manual dispatch packages both
+# sotc: builds and tests the Linux port on Ubuntu 24.04, and on releases or manual dispatch packages
 # SotC-PC-linux-x86_64.AppImage (expected by launcher/sotc_update.py) and a portable .tar.gz.
+# Host requirement: glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, current Arch/SteamOS).
+# The build uses GCC 14; its libstdc++/libgcc_s travel in the package and AppRun uses them only
+# where the host's are older, so the host's C++ runtime is not a requirement.
 name: Linux AppImage
 
 on:
@@ -21,8 +23,9 @@ on:
   pull_request:
     branches: [main]
 
+# Read-only by default (push and pull_request runs); only the release job below writes.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   linux:
@@ -40,7 +43,8 @@ jobs:
             libvulkan-dev glslang-tools libfmt-dev libboost-dev \
             libxxhash-dev libzydis-dev \
             libx11-dev libxext-dev libwayland-dev libxkbcommon-dev libpulse-dev libasound2-dev \
-            libpipewire-0.3-dev libdbus-1-dev libudev-dev libdecor-0-dev gh
+            libpipewire-0.3-dev libdbus-1-dev libudev-dev libdecor-0-dev \
+            libxcursor-dev libxi-dev libxrandr-dev libxfixes-dev libxss-dev
 
       - uses: actions/checkout@v4
         with:
@@ -53,7 +57,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/sotc-deps
-          key: linux-deps-ubuntu2404-vk1.4.363.0-vma3.3.0-robin1.4.0-sdl3.2.16
+          key: linux-deps-ubuntu2404-vk1.4.363.0-vma3.3.0-robin1.4.0-sdl3.2.16-x11full
 
       - name: Build source dependencies
         if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -78,6 +82,12 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$DEPS_DIR" \
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_SHARED=ON -DSDL_STATIC=OFF >/dev/null
+          # SDL drops an X11 feature silently when its headers are missing: fail instead.
+          sdl_config=$(find /tmp/sdl3/build -name SDL_build_config.h | head -1)
+          for feature in XCURSOR XINPUT2 XRANDR XFIXES XSCRNSAVER; do
+            grep -q "define SDL_VIDEO_DRIVER_X11_$feature 1" "$sdl_config" ||
+              { echo "::error::SDL3 configured without X11 $feature"; exit 1; }
+          done
           cmake --build /tmp/sdl3/build >/dev/null
           cmake --install /tmp/sdl3/build >/dev/null
 
@@ -136,8 +146,19 @@ jobs:
             SotC-PC-linux-x86_64.tar.gz
           if-no-files-found: error
 
+  # The only job that writes to the repository: it attaches the packages the build job uploaded.
+  release:
+    needs: linux
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SotC-PC-linux-x86_64
+
       - name: Attach to the release
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}

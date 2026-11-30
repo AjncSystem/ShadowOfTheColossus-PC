@@ -21,6 +21,45 @@ PYTHON="$APP/python/bin/python3"
 # Tcl/Tk's scripts of the bundled Tk, not those of a host Tcl of another version.
 export TCL_LIBRARY="$APP/python/tcl" TK_LIBRARY="$APP/python/tk"
 
+# >>> compat-libs (tests/test_apprun_compat.py runs this block on its own)
+# The build compiler's libstdc++ and libgcc_s (build_appimage.sh: lib/compat-*) go first in
+# LD_LIBRARY_PATH only when the host's copy is older or missing (the binaries need the build's
+# GLIBCXX/GCC symbol versions); a newer host copy is kept, the host's graphics driver may need it.
+# SOTC_HOST_LIB_DIRS (tests): the folders searched for the host's copy instead of ldconfig's.
+host_lib() {  # $1 = soname: the host's copy, or nothing
+    local dir
+    if [[ -z ${SOTC_HOST_LIB_DIRS:-} ]]; then
+        dir=$( (ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null) |
+               awk -v n="$1" '$1 == n && /x86-64/ {print $NF; exit}')
+        [[ -n $dir && -f $dir ]] && { printf '%s\n' "$dir"; return; }
+    fi
+    for dir in ${SOTC_HOST_LIB_DIRS:-/usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /lib/x86_64-linux-gnu /lib64}; do
+        [[ -f $dir/$1 ]] && { printf '%s\n' "$dir/$1"; return; }
+    done
+}
+newest_version() {  # $1 = library, $2 = symbol version pattern: the newest one it defines
+    grep -aoE "$2" "$1" 2>/dev/null | sort -uV | tail -1
+}
+compat_dirs=''
+for compat in "libstdc++.so.6 compat-libstdc++ GLIBCXX_3\.4\.[0-9]+" \
+              "libgcc_s.so.1 compat-libgcc_s GCC_[0-9]+(\.[0-9]+)*"; do
+    read -r soname folder pattern <<< "$compat"
+    bundled="$APP/lib/$folder/$soname"
+    [[ -f $bundled ]] || continue
+    ours=$(newest_version "$bundled" "$pattern")
+    host=$(host_lib "$soname")
+    theirs=$([[ -n $host ]] && newest_version "$host" "$pattern")
+    if [[ -z $theirs || ( $ours != "$theirs" &&
+          $(printf '%s\n' "$theirs" "$ours" | sort -V | tail -1) == "$ours" ) ]]; then
+        compat_dirs="${compat_dirs:+$compat_dirs:}$APP/lib/$folder"
+    fi
+done
+if [[ -n $compat_dirs ]]; then
+    export LD_LIBRARY_PATH="$compat_dirs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+unset compat compat_dirs soname folder pattern bundled ours host theirs
+# <<< compat-libs
+
 case ${1:-} in
 --setup) ;;
 --launcher)

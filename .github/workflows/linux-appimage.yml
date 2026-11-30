@@ -1,8 +1,9 @@
 # sotc: builds and tests the Linux port on Ubuntu 24.04, and on releases or manual dispatch packages
 # SotC-PC-linux-x86_64.AppImage (expected by launcher/sotc_update.py) and a portable .tar.gz.
-# Host requirement: glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, current Arch/SteamOS).
-# The build uses GCC 14; its libstdc++/libgcc_s travel in the package and AppRun uses them only
-# where the host's are older, so the host's C++ runtime is not a requirement.
+# Host requirement: glibc 2.38 or newer (the newest GLIBC_ symbol the packaged binaries use, which
+# build_appimage.sh prints; e.g. Ubuntu 24.04, Debian 13, Fedora 39, current Arch). Ubuntu 22.04
+# and Debian 12 are too old. The build uses GCC 14; its libstdc++/libgcc_s travel in the package
+# and AppRun uses them only where the host's are older, so the host's C++ runtime is no requirement.
 name: Linux AppImage
 
 on:

@@ -117,6 +117,14 @@ compat() {  # $1 = soname, $2 = folder under lib/
 }
 compat libstdc++.so.6 compat-libstdc++
 compat libgcc_s.so.1 compat-libgcc_s
+# What the host needs, measured: the newest glibc and libstdc++ symbol versions the packaged
+# binaries use (the compat copies themselves left out).
+needs() {
+    find "$app" -type f \( -name '*.so*' -o -perm -u+x \) -not -path '*/compat-*' \
+        -exec objdump -p {} + 2>/dev/null | grep -oE "$1" | sort -uV | tail -1 || true
+}
+echo "Host needs $(needs 'GLIBC_2\.[0-9]+') or newer; C++ runtime $(needs 'GLIBCXX_3\.4\.[0-9]+')" \
+     "(bundled: $(grep -aoE 'GLIBCXX_3\.4\.[0-9]+' "$app/lib/compat-libstdc++/libstdc++.so.6" | sort -uV | tail -1))"
 
 install -m644 launcher/sotc.png "$appdir/sotc-pc.png"
 cat > "$appdir/sotc-pc.desktop" <<'EOF'

@@ -18,7 +18,10 @@ hidden=()
 for module in argparse base64 collections hashlib json re shutil struct; do
     hidden+=(--hidden-import "$module")
 done
+# sotc: numpy sits in the build Python (Pillow imports it when it is there) but the launcher never
+# uses it: ~27 MB unpacked. scipy likewise.
 "$python" -m PyInstaller --noconfirm --clean --log-level WARN --windowed --name SotC \
+    --exclude-module numpy --exclude-module scipy \
     --icon "$(cygpath -w "$PWD/launcher/sotc.ico")" --distpath out/pyi-dist --workpath out/pyi-work \
     --specpath out/pyi-work --paths "$(cygpath -w "$PWD/scripts")" "${hidden[@]}" \
     "$(cygpath -w "$PWD/launcher/sotc_launcher_win.py")"

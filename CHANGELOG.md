@@ -1,6 +1,6 @@
 # Changelog
 
-## Não lançado
+## 0.78-C1 — 2026-11-30 (teste)
 - 🖼️ **Intel Arc A-series (A380/A580/A750/A770): modelos 3D pretos corrigidos** (#491): essas placas não têm o recurso de interpolação (fragment shader barycentrics) que o jogo usa, como as GTX 10xx. A emulação por geometry shader, que só ligava no driver da NVIDIA, agora liga também no driver da Intel no Windows. NVIDIA, AMD e Arc B-series sem mudança. `SOTC_BARYCENTRIC_GS=0` desliga, `=1` força em outro driver.
 
 ### English

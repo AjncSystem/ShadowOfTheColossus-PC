@@ -33,6 +33,8 @@ find "$app/scripts" -name __pycache__ -prune -exec rm -rf {} +
 mkdir -p "$app/launcher"
 install -m644 launcher/sotc_*.py launcher/sotc.png launcher/window_icon.png "$app/launcher/"
 cp -r launcher/assets "$app/launcher/"
+# Xbox button icons: the launcher sets SOTC_TEX_REPLACE to <port>/glyphs/xbox when they are chosen.
+cp -r glyphs "$app/"
 install -m755 out/bb-probe out/bb-gpu-capabilities "$app/bin/"
 install -m755 out/gpu/libbbgpu.so "$app/bin/gpu/"
 strip --strip-debug "$app/bin/bb-probe" "$app/bin/bb-gpu-capabilities" "$app/bin/gpu/libbbgpu.so"

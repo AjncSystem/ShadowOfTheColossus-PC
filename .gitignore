@@ -6,6 +6,8 @@ bbport.ini
 fsr4_shaders/
 pgo/
 *.png
+# Xbox button icons (our own art, tools/make_button_icons.py): packaged on Linux and Windows.
+!glyphs/xbox/*.png
 last_run.log
 dist/
 packaging/runtime-paths.nix

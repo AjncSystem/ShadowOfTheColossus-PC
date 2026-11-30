@@ -314,7 +314,12 @@ void SaveLauncherSetting(const char* key, const std::string& json_value) {
     setting_cache[key] = json_value;
     std::string text = ReadLauncherSettings();
     if (text.empty()) {
-        return;
+        // sotc (#507): no settings file yet (started by another launcher): start one, so the
+        // change is kept, instead of dropping it.
+        if (LauncherSettingsPath().empty()) {
+            return;
+        }
+        text = "{\n}";
     }
     WriteSetting(text, key, json_value);
     if (PlayModeKey(key)) {

@@ -66,6 +66,11 @@ static int live_resolution_suits(VkPhysicalDevice device) {
 
 int main(int argc, char **argv) {
     const int live_mode = argc > 1 && !strcmp(argv[1], "--live-resolution");
+#ifdef _WIN32
+    /* Same as vk_platform.cpp: AMD's switchable-graphics layer hides the NVIDIA GPU. */
+    if (!getenv("DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1"))
+        _putenv_s("DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1", "1");
+#endif
     const VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = "bbport scene scaling probe",

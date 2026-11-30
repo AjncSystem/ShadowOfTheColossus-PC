@@ -3956,6 +3956,15 @@ def play_without_window(settings):
                 settings['gpu_vram_mb'] = int(found.group(1))
         except (OSError, subprocess.TimeoutExpired):
             pass
+    # sotc (#507): started by another launcher (RecompLauncher) before this one ever opened, the
+    # settings file does not exist yet and the in-game menu (F1) had nothing to save into: every
+    # change was lost at the next start. Write the settings it starts with first.
+    if not settings_file().is_file():
+        try:
+            settings_file().parent.mkdir(parents=True, exist_ok=True)
+            settings_file().write_text(json.dumps(settings, indent=2, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
     env = game_environment(settings)
     env['SOTC_EVENT_LOG'] = start_event_log(log_dir, settings, env)
     with open_session_log(log_dir) as log:

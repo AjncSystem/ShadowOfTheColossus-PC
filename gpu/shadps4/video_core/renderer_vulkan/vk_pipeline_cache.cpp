@@ -395,11 +395,13 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     const bool amd_explicit_vertex = instance_.IsAmdShaderExplicitVertexParameterSupported() && !no_barycentric &&
                                      !test_on("SOTC_NO_EXPLICIT_VERTEX");
     // sotc: Intel Arc A-series (Alchemist) has no fragment shader barycentrics either on Intel's
-    // Windows driver: geometry black and ~9 FPS (issue #491). SOTC_BARYCENTRIC_GS=1 forces the
-    // emulation on any other driver, for tests.
+    // Windows driver: geometry black and ~9 FPS (issue #491). Mesa's ANV (Linux) is included too:
+    // where it exposes the extension, khr_barycentric is true and the emulation stays off.
+    // SOTC_BARYCENTRIC_GS=1 forces the emulation on any other driver, for tests.
     const auto driver = instance.GetDriverID();
     const bool barycentric_gs_driver = driver == vk::DriverId::eNvidiaProprietary ||
                                        driver == vk::DriverId::eIntelProprietaryWindows ||
+                                       driver == vk::DriverId::eIntelOpenSourceMESA ||
                                        env_is("SOTC_BARYCENTRIC_GS", "1");
     const bool barycentric_via_gs = !khr_barycentric && !amd_explicit_vertex &&
                                     instance.IsGeometryStageSupported() && barycentric_gs_driver &&

@@ -277,5 +277,12 @@ if __name__ == '__main__':
     args = parser.parse_args()
     try:
         prepare(args.game, args.out)
+    except PermissionError as error:
+        # sotc (#495): the out folder could not be written (the game still open, a file left
+        # read-only, the antivirus or OneDrive holding it, or a protected folder).
+        parser.exit(1, f'prepare failed: {error}\n'
+                       f'The game could not write {error.filename}. Close the game if it is still open, '
+                       'then check that the file is not read-only and that the port folder is not '
+                       'inside OneDrive, Program Files or a folder your antivirus blocks.\n')
     except (ValueError, OSError, StopIteration, KeyError, IndexError) as error:
         parser.exit(1, f'prepare failed: {error}\n')

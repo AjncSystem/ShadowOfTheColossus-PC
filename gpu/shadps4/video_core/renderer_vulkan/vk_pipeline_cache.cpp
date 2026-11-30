@@ -394,9 +394,15 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     const bool khr_barycentric = instance_.IsFragmentShaderBarycentricSupported() && !no_barycentric;
     const bool amd_explicit_vertex = instance_.IsAmdShaderExplicitVertexParameterSupported() && !no_barycentric &&
                                      !test_on("SOTC_NO_EXPLICIT_VERTEX");
+    // sotc: Intel Arc A-series (Alchemist) has no fragment shader barycentrics either on Intel's
+    // Windows driver: geometry black and ~9 FPS (issue #491). SOTC_BARYCENTRIC_GS=1 forces the
+    // emulation on any other driver, for tests.
+    const auto driver = instance.GetDriverID();
+    const bool barycentric_gs_driver = driver == vk::DriverId::eNvidiaProprietary ||
+                                       driver == vk::DriverId::eIntelProprietaryWindows ||
+                                       env_is("SOTC_BARYCENTRIC_GS", "1");
     const bool barycentric_via_gs = !khr_barycentric && !amd_explicit_vertex &&
-                                    instance.IsGeometryStageSupported() &&
-                                    instance.GetDriverID() == vk::DriverId::eNvidiaProprietary &&
+                                    instance.IsGeometryStageSupported() && barycentric_gs_driver &&
                                     !env_is("SOTC_BARYCENTRIC_GS", "0");
     if (barycentric_via_gs) {
         LOG_WARNING(Render_Vulkan, "No fragment shader barycentrics: emulated by a geometry shader");

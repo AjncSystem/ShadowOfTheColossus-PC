@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.78-C1 — 2026-11-30 (teste)
+- 🖼️ **Intel Arc A-series (A380/A580/A750/A770): modelos 3D pretos corrigidos** (#491): essas placas não têm o recurso de interpolação (fragment shader barycentrics) que o jogo usa, como as GTX 10xx. A emulação por geometry shader, que só ligava no driver da NVIDIA, agora liga também no driver da Intel no Windows e no Mesa (ANV) no Linux, só quando o driver não tem o recurso. NVIDIA, AMD e Arc B-series sem mudança. `SOTC_BARYCENTRIC_GS=0` desliga, `=1` força em outro driver.
+
+### English
+- 🖼️ **Intel Arc A-series (A380/A580/A750/A770): black 3D models fixed** (#491): these cards lack the interpolation feature the game uses (fragment shader barycentrics), like GTX 10xx. The geometry-shader emulation, which only turned on with NVIDIA's driver, now also turns on with Intel's Windows driver and Mesa (ANV) on Linux, only when the driver lacks the feature. No change on NVIDIA, AMD or Arc B-series. `SOTC_BARYCENTRIC_GS=0` turns it off, `=1` forces it on another driver.
+
 ## 0.78 — 2026-11-25
 - ⚡ **Threads da GPU em núcleos próprios em processadores com SMT** (#464, SotC-Work): em CPUs com SMT e 6 ou mais núcleos (Ryzen 5 5600X, i5-12400F...), o draw, o processador de comandos e o gravador ficam cada um num núcleo físico só deles, longe dos workers do jogo (+6–11% no 5600X do autor). Desligado em CPUs híbridas (Intel 12ª geração e acima com núcleos E); `SOTC_PIN=0` desliga, `=1` força. Também: queda rara no alocador do jogo (`0x499cc`) evitada, e o jogo não fecha mais quando o Windows recusa criar uma thread.
 - ⚡ **Thread de desenho mais leve** (Lukto02, do fork do Lucas-blip-png): desenhos que repetem o mesmo estado não calculam mais um hash nem copiam os dados do shader a cada operação (`SOTC_DRAWREPLAY=0` volta o antigo). Junto, a revisão do reaproveitamento de descritores (`SOTC_FAST_BIND`): ele não reaproveita mais um bind quando a memória mudou durante o bind ou quando um passo auxiliar trocou os descritores. Conferido em 45 milhões de comparações sem nenhuma diferença.

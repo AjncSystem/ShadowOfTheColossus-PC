@@ -5,9 +5,11 @@
 #   bash packaging/linux/build_appimage.sh
 # The AppImage carries the loader, the GPU library, the preparation scripts, the launcher with
 # this machine's Python and Tcl/Tk (so the host needs neither) and every library they use except
-# the base system every desktop has (glibc, libstdc++, the Vulkan loader, fontconfig and
+# the base system every desktop has (glibc, the Vulkan loader, fontconfig and
 # freetype, which read the host's own font setup, and the libraries of the host's graphics driver
-# and sound server: Wayland, X11/xcb, libdrm, gbm, expat, zlib, zstd, PipeWire, ALSA). It never contains game or Sony files: the
+# and sound server: Wayland, X11/xcb, libdrm, gbm, expat, zlib, zstd, PipeWire, ALSA). The build
+# compiler's libstdc++ and libgcc_s come along in lib/compat-*, used only where the host's are
+# older (AppRun). It never contains game or Sony files: the
 # user points it at their own dump and sound modules on first start (packaging/linux/AppRun).
 # Tools: patchelf, python3 with Tk (apt install python3-tk, dnf install python3-tkinter), and
 # appimagetool (APPIMAGETOOL=path, else downloaded into out/tools).
@@ -33,6 +35,9 @@ find "$app/scripts" -name __pycache__ -prune -exec rm -rf {} +
 mkdir -p "$app/launcher"
 install -m644 launcher/sotc_*.py launcher/sotc.png launcher/window_icon.png "$app/launcher/"
 cp -r launcher/assets "$app/launcher/"
+if [[ -n ${SOTC_UPDATE_REPO:-} ]]; then
+    printf '%s\n' "$SOTC_UPDATE_REPO" > "$app/launcher/update_repo.txt"
+fi
 install -m755 out/bb-probe out/bb-gpu-capabilities "$app/bin/"
 install -m755 out/gpu/libbbgpu.so "$app/bin/gpu/"
 strip --strip-debug "$app/bin/bb-probe" "$app/bin/bb-gpu-capabilities" "$app/bin/gpu/libbbgpu.so"
@@ -97,6 +102,29 @@ patchelf --set-rpath '$ORIGIN/../../lib' "$python/bin/python3"
 for module in "$stdlib"/lib-dynload/*.so; do patchelf --set-rpath '$ORIGIN/../../../../lib' "$module"; done
 for module in "$pil"/*.so; do patchelf --set-rpath '$ORIGIN/../../../../../lib' "$module"; done
 for library in "$app"/lib/*; do patchelf --set-rpath '$ORIGIN' "$library"; done
+# The build compiler's libstdc++ and libgcc_s (GCC 14 on the CI runner), each in a folder of its
+# own outside the rpath. AppRun puts a folder first in LD_LIBRARY_PATH only when the host's copy is
+# older (Ubuntu 22.04, Debian 12, an older SteamOS); a newer host copy always wins, since the
+# host's Vulkan driver and Mesa, loaded into the same process, may need it. After the loops above:
+# they would try to strip and patch these folders.
+compat() {  # $1 = soname, $2 = folder under lib/
+    local path
+    path=$(ldd out/bb-probe out/gpu/libbbgpu.so | awk -v n="$1" '$1 == n && $3 ~ /^\// {print $3; exit}')
+    [[ -n $path ]] || { echo "$1: not found by ldd" >&2; exit 1; }
+    mkdir -p "$app/lib/$2"
+    cp -L "$path" "$app/lib/$2/$1"
+    strip --strip-unneeded "$app/lib/$2/$1"
+}
+compat libstdc++.so.6 compat-libstdc++
+compat libgcc_s.so.1 compat-libgcc_s
+# What the host needs, measured: the newest glibc and libstdc++ symbol versions the packaged
+# binaries use (the compat copies themselves left out).
+needs() {
+    find "$app" -type f \( -name '*.so*' -o -perm -u+x \) -not -path '*/compat-*' \
+        -exec objdump -p {} + 2>/dev/null | grep -oE "$1" | sort -uV | tail -1 || true
+}
+echo "Host needs $(needs 'GLIBC_2\.[0-9]+') or newer; C++ runtime $(needs 'GLIBCXX_3\.4\.[0-9]+')" \
+     "(bundled: $(grep -aoE 'GLIBCXX_3\.4\.[0-9]+' "$app/lib/compat-libstdc++/libstdc++.so.6" | sort -uV | tail -1))"
 
 install -m644 launcher/sotc.png "$appdir/sotc-pc.png"
 cat > "$appdir/sotc-pc.desktop" <<'EOF'
@@ -125,6 +153,15 @@ if [[ -z $tool ]]; then
     fi
 fi
 mkdir -p dist
+if [[ ${SOTC_BUILD_TARBALL:-1} != 0 ]]; then
+    tar_output=dist/SotC-PC-${version:-dev}-linux-x86_64.tar.gz
+    tar_stage=$work/tar-stage/SotC-PC
+    mkdir -p "$tar_stage"
+    cp -a "$appdir"/. "$tar_stage"/
+    ln -sf AppRun "$tar_stage/SotC-PC"
+    tar -C "$work/tar-stage" -czf "$tar_output" SotC-PC
+    echo "Built $tar_output ($(du -h "$tar_output" | cut -f1))"
+fi
 # APPIMAGE_EXTRACT_AND_RUN: appimagetool itself runs without FUSE (containers, CI).
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$tool" --no-appstream "$appdir" "$output" >/dev/null
 echo "Built $output ($count bundled libraries, $(du -h "$output" | cut -f1))"

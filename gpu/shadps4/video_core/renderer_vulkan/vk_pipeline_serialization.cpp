@@ -526,6 +526,8 @@ void PipelineCache::WarmUp() {
         return;
     }
     if (legacy_profile) {
+        LOG_INFO(Render, "Migrated legacy {}-byte shader profile to canonical {}-byte PROF v1 format",
+                 profile_data.size(), Shader::kProfileSerializedSize);
         Storage::DataBase::Instance().Save(Storage::BlobType::ShaderProfile, "profile",
                                            Shader::SerializeProfile(profile));
     }

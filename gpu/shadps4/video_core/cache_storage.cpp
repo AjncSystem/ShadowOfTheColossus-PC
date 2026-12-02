@@ -154,13 +154,15 @@ void DataBase::Open() {
     } else {
         // sotc: shaders compiled with and without direct memory access, int64, Neo mode, or LOD
         // feedback differ (ShaderBinaryVersion 41 vs 137): separate folders prevent cross-mode
-        // stale pipelines and binary collisions.
+        // stale pipelines and binary collisions. Keep the default (feedback off) un-suffixed so
+        // existing user caches stay in place, and isolate the opt-in SOTC_LOD_FEEDBACK=1 mode
+        // under _lod.
         cache_path = GetUserPath(PathType::CacheDir) /
                      (std::string{game_info.GameSerial()} +
                       (EmulatorSettings.IsDirectMemoryAccessEnabled() ? "" : "_nodma") +
                       (EmulatorSettings.IsNoInt64() ? "_noi64" : "") +
                       (Libraries::Kernel::sceKernelIsNeoMode() ? "_neo" : "") +
-                      (Shader::LodFeedbackEnabled() ? "" : "_nolod") + ShaderTestTag());
+                      (Shader::LodFeedbackEnabled() ? "_lod" : "") + ShaderTestTag());
         if (!std::filesystem::exists(cache_path)) {
             std::filesystem::create_directories(cache_path);
         }

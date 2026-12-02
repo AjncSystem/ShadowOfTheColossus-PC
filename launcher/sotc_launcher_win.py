@@ -76,7 +76,7 @@ def settings_file():
 from sotc_modes import GAMES  # noqa: E402
 GAME_ID = 'CUSA08809'
 SYS_MODULES = ('libSceUlt.sprx', 'libSceNgs2.sprx')
-VERSION = '0.78'
+VERSION = '0.79'
 # sotc: the port version whose shader translation the cache holds (clear_shader_cache_after_update).
 # Raise it to the new VERSION in a release that changes how shaders are translated or stored
 # (shader_recompiler/, the SPIR-V emitters, vk_pipeline_serialization.cpp versions, cache_storage
@@ -3968,6 +3968,15 @@ def play_without_window(settings):
             if found:
                 settings['gpu_vram_mb'] = int(found.group(1))
         except (OSError, subprocess.TimeoutExpired):
+            pass
+    # sotc (#507): started by another launcher (RecompLauncher) before this one ever opened, the
+    # settings file does not exist yet and the in-game menu (F1) had nothing to save into: every
+    # change was lost at the next start. Write the settings it starts with first.
+    if not settings_file().is_file():
+        try:
+            settings_file().parent.mkdir(parents=True, exist_ok=True)
+            settings_file().write_text(json.dumps(settings, indent=2, ensure_ascii=False), encoding='utf-8')
+        except OSError:
             pass
     env = game_environment(settings)
     env['SOTC_EVENT_LOG'] = start_event_log(log_dir, settings, env)

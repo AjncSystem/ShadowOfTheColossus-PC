@@ -466,7 +466,20 @@ bool Instance::CreateDevice() {
         device_fault = fault_features.deviceFault;
         device_fault_vendor_binary = fault_features.deviceFaultVendorBinary;
     }
-    ext_hdr_metadata = add_extension(VK_EXT_HDR_METADATA_EXTENSION_NAME);
+#ifdef _WIN32
+    // sotc: opt-in on Windows until #465 settles and HDR displays are tested there.
+    static const bool enable_hdr_metadata = [] {
+        const char* v = std::getenv("SOTC_HDR_METADATA");
+        return v && v[0] == '1';
+    }();
+#else
+    static const bool enable_hdr_metadata = [] {
+        const char* v = std::getenv("SOTC_HDR_METADATA");
+        return !v || v[0] != '0';
+    }();
+#endif
+    ext_hdr_metadata =
+        enable_hdr_metadata ? add_extension(VK_EXT_HDR_METADATA_EXTENSION_NAME) : false;
 
     const auto family_properties = physical_device.getQueueFamilyProperties();
     if (family_properties.empty()) {

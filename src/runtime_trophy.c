@@ -60,6 +60,14 @@ static char *game_title;
 static int64_t unlocked_at[TROPHY_MAX]; /* unix seconds, 0: locked */
 static char *icon_path[TROPHY_MAX];     /* each trophy's PNG in user/trophies/icons, or NULL */
 
+/* Bounded copy: snprintf("%s") into a smaller buffer is a -Wformat-truncation error under GCC 15. */
+static void copy_str(char *dst, size_t size, const char *src) {
+    size_t n = strlen(src);
+    if (n >= size) n = size - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 /* ---- AES-128 (FIPS-197), enough for one key schedule and CBC decryption ---- */
 
 static const uint8_t aes_sbox[256] = {
@@ -586,7 +594,7 @@ static char exe_dir_override[512];
 static void exe_dir(char *out, size_t size) {
     out[0] = 0;
     if (exe_dir_override[0]) {
-        snprintf(out, size, "%s", exe_dir_override);
+        copy_str(out, size, exe_dir_override);
         return;
     }
 #ifdef _WIN32
@@ -603,7 +611,7 @@ static void exe_dir(char *out, size_t size) {
     char *slash = strrchr(path, '/'), *back = strrchr(path, '\\');
     if (back > slash) slash = back;
     if (slash) *slash = 0;
-    snprintf(out, size, "%s", path);
+    copy_str(out, size, path);
 }
 
 /* user/trophy_list.csv (or .txt, or SOTC_TROPHY_LIST), else bin/trophy_list.csv shipped with the
@@ -616,7 +624,7 @@ static int load_csv_list(char *used, size_t used_size) {
     unsigned char *data = NULL;
     const char *env = getenv("SOTC_TROPHY_LIST");
     if (env && *env) {
-        snprintf(path, sizeof(path), "%s", env);
+        copy_str(path, sizeof(path), env);
         data = read_file(path, &size);
     } else {
         static const char *const names[] = {"trophy_list.csv", "trophy_list.txt"};
@@ -632,7 +640,7 @@ static int load_csv_list(char *used, size_t used_size) {
         }
     }
     if (!data) return 0;
-    snprintf(used, used_size, "%s", path);
+    copy_str(used, used_size, path);
     const char *p = (const char *)data;
     if (!strncmp(p, "\xef\xbb\xbf", 3)) p += 3; /* UTF-8 BOM */
     const char *line_end = strpbrk(p, "\r\n");
@@ -863,8 +871,8 @@ static void ensure_loaded(void) {
 
 void runtime_trophy_configure(const char *app0, const char *title_id) {
     pthread_mutex_lock(&trophy_lock);
-    if (app0) snprintf(app0_root, sizeof(app0_root), "%s", app0);
-    if (title_id && *title_id) snprintf(title, sizeof(title), "%s", title_id);
+    if (app0) copy_str(app0_root, sizeof(app0_root), app0);
+    if (title_id && *title_id) copy_str(title, sizeof(title), title_id);
     pthread_mutex_unlock(&trophy_lock);
 }
 

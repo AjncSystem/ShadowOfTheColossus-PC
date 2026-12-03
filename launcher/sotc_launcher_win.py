@@ -226,7 +226,7 @@ APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), '
                 'auto_setup': True, 'dlc_dir': '', 'framegen': 'off', 'fg_hudless': True, 'fg_mult': '2',
                 'dlss_mode': 'quality', 'dlss_sharpen': '0', 'dlss_ui_sharpen': '3', 'dlss_sky_sharpen': '2',
                 'dlss_compare': False, 'hdr_sdr': False,
-                'check_updates': True, 'skip_version': '', 'play_mode': 'custom', 'exit_backup': True, 'news_seen': '', 'expert_view': False, 'windows_title_bar': False, 'game_monitor': '', 'minimize_to_tray': False}
+                'check_updates': True, 'skip_version': '', 'play_mode': 'custom', 'exit_backup': True, 'news_seen': '', 'expert_view': False, 'windows_title_bar': False, 'game_monitor': '', 'gpu_device': '', 'minimize_to_tray': False}
 # sotc: improvements that changed a default, by the version that changed it. Settings saved by an
 # older launcher get them once when this one first loads them (load_settings). Every release that
 # changes a default for the better adds its entry here.
@@ -1007,6 +1007,9 @@ def game_environment(s):
     chosen = next((m for m in monitors() if m[0] == s.get('game_monitor')), None)
     if chosen and not chosen[3]:
         env['SOTC_MONITOR_AT'] = f'{chosen[2][0]},{chosen[2][1]}'
+    # sotc: the graphics card picker (empty = automatic, the strongest card; vk_instance.cpp).
+    if s.get('gpu_device'):
+        env['SOTC_GPU_NAME'] = s['gpu_device']
     env['BB_PRESENT_MODE'] = s['present_mode']
     if s['language']:
         env['BB_LANGUAGE'] = s['language']
@@ -1300,7 +1303,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         if self.app.get('setup_done') and self.app.get('news_seen') != VERSION:
             root.after(600, self.show_news)
         root.after(100, self.drain_output)
-        threading.Thread(target=self.detect_gpu, daemon=True).start()
+        threading.Thread(target=self.detect_gpu, args=(self.app.get('gpu_device', ''),), daemon=True).start()
         # sotc: self-update (sotc_update.py): the result of an update that just ran, then a check.
         self.updating = False
         if FROZEN:
@@ -2155,6 +2158,11 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             self.row(f, _('Monitor do jogo', 'Game monitor'), self.choice(f, 'game_monitor', screens),
                      _('Em qual monitor a janela do jogo abre (e a tela cheia). Vale na próxima vez que o jogo abrir.',
                        'Which monitor the game window opens on (fullscreen too). Applies the next time the game starts.'))
+        self.row(f, _('Placa de vídeo', 'Graphics card'), self.gpu_device_box(f),
+                 _('Em notebooks com duas placas (ex.: Radeon integrada + NVIDIA), qual o jogo usa. '
+                   'Automática escolhe a mais forte. Vale na próxima vez que o jogo abrir.',
+                   'On laptops with two cards (e.g. integrated Radeon + NVIDIA), which one the game uses. '
+                   'Automatic picks the strongest. Applies the next time the game starts.'))
         self.check(f, 'fullscreen', _('Tela cheia', 'Fullscreen'))
         self.row(f, _('Apresentação', 'Presentation'), self.choice(f, 'present_mode', PRESENT_MODES))
         self.check(f, 'hdr_sdr', _('HDR da imagem SDR (experimental)', 'HDR from the SDR image (experimental)'),
@@ -2463,7 +2471,9 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         parts.append(_('tela cheia', 'fullscreen') if self.var('fullscreen').get() else _('janela', 'window'))
         return '   ·   '.join(parts)
 
-    def detect_gpu(self):
+    def detect_gpu(self, device=''):
+        """Runs in a thread: the card the game will use (device: the picker's choice, '' = automatic),
+        its video memory, and the list of cards for the picker."""
         name = 'bb-gpu-capabilities.exe' if IS_WINDOWS else 'bb-gpu-capabilities'
         exe = PORT_DIR / 'bin' / name
         if not exe.is_file():
@@ -2472,6 +2482,22 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         if IS_WINDOWS and not (exe.parent / 'SDL3.dll').is_file():
             clang64 = Path(os.environ.get('MSYS2_ROOT', r'C:\msys64')) / 'clang64' / 'bin'
             env['PATH'] = f'{clang64}{os.pathsep}{env.get("PATH", "")}'
+        if device:
+            env['SOTC_GPU_NAME'] = device
+        else:
+            env.pop('SOTC_GPU_NAME', None)
+        try:
+            result = subprocess.run([str(exe), '--list'], capture_output=True, text=True, timeout=30,
+                                    env=env, creationflags=NO_WINDOW)
+            cards = []
+            for line in result.stdout.splitlines():
+                parts = line.split('\t')
+                if len(parts) >= 4 and parts[3] not in cards:
+                    cards.append(parts[3])
+            if cards:
+                self.ui_calls.put(lambda: self.fill_gpu_devices(cards))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
         text = _('• Placa de vídeo: não verificada', '• Graphics card: not checked')
         try:
             result = subprocess.run([str(exe), '--live-resolution'], capture_output=True, text=True, timeout=30,
@@ -2491,6 +2517,42 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             pass
         self.gpu_text = text
         self.ui_calls.put(self.refresh_status)
+
+    def fill_gpu_devices(self, cards):
+        """The graphics card picker's list, once detect_gpu found the cards."""
+        self.gpu_found = cards
+        box = getattr(self, 'gpu_box', None)
+        if box is None:
+            return
+        self.gpu_cards = [''] + cards
+        current = self.var('gpu_device').get()
+        if current and current not in self.gpu_cards:
+            self.gpu_cards.append(current)  # chosen before, not found now: kept, the game falls back
+        box['values'] = [_('Automática (a mais forte)', 'Automatic (the strongest)')] + self.gpu_cards[1:]
+        box.current(self.gpu_cards.index(current) if current in self.gpu_cards else 0)
+
+    def gpu_device_box(self, parent):
+        """Graphics card picker: Automatic, then the cards detect_gpu lists (filled in later)."""
+        var = self.var('gpu_device')
+        self.gpu_cards = [''] + ([var.get()] if var.get() else [])
+        box = self.ttk.Combobox(parent, state='readonly', width=38,
+                                values=[_('Automática (a mais forte)', 'Automatic (the strongest)')]
+                                + self.gpu_cards[1:])
+        box.current(len(self.gpu_cards) - 1)
+
+        def chosen(_event):
+            device = self.gpu_cards[box.current()]
+            if device != var.get():
+                var.set(device)
+                self.gpu_text = _('• Verificando a placa de vídeo…', '• Checking the graphics card…')
+                self.refresh_status()
+                threading.Thread(target=self.detect_gpu, args=(device,), daemon=True).start()
+        box.bind('<<ComboboxSelected>>', chosen)
+        box.sotc_key = 'gpu_device'
+        self.gpu_box = box
+        if getattr(self, 'gpu_found', None):  # the cards were found before this page was built
+            self.fill_gpu_devices(self.gpu_found)
+        return box
 
     def restart(self):
         """Opens the launcher again (after a language change) and closes this one."""
@@ -3967,9 +4029,12 @@ def play_without_window(settings):
     if not settings.get('gpu_vram_mb'):
         # sotc: the video memory profile's Auto needs the card (the window finds it in detect_gpu).
         exe = PORT_DIR / 'bin' / 'bb-gpu-capabilities.exe'
+        probe_env = dict(os.environ)
+        if settings.get('gpu_device'):
+            probe_env['SOTC_GPU_NAME'] = settings['gpu_device']  # the picker's card, as in the game
         try:
             result = subprocess.run([str(exe), '--live-resolution'], capture_output=True, text=True,
-                                    timeout=30, creationflags=NO_WINDOW)
+                                    timeout=30, env=probe_env, creationflags=NO_WINDOW)
             found = re.search(r'^GPU: .*?(\d+)\s*MiB', result.stderr, re.MULTILINE)
             if found:
                 settings['gpu_vram_mb'] = int(found.group(1))

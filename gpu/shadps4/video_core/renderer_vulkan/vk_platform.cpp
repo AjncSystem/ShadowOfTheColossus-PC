@@ -282,6 +282,16 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     }();
     setenv("VK_DRIVER_FILES", icd_path.c_str(), true);
 #endif
+#ifdef _WIN32
+    // sotc: on laptops with an AMD integrated GPU and an NVIDIA discrete one, the AMD driver's
+    // implicit VK_LAYER_AMD_switchable_graphics layer hides the NVIDIA device from
+    // vkEnumeratePhysicalDevices, so the game could only run on the Radeon. Disabling the
+    // layer lists every GPU; the ranking in vk_instance.cpp then picks the discrete one
+    // (SOTC_GPU_VENDOR / BB_GPU_ID still override). An explicit value in the environment wins.
+    if (!std::getenv("DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1")) {
+        _putenv_s("DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1", "1");
+    }
+#endif
 
     static vk::detail::DynamicLoader dl;
     // sotc: SOTC_DLSSG=1 loads Vulkan through Streamline's interposer (DLSS Frame Generation).

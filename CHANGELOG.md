@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.79.1 — 2026-12-03
+- 🖼️ **Retângulos cinza e brancos no céu, na poeira e nas partículas** (#488, #504): em algumas sessões (vistos em placas RTX 30 e, de vez em quando, em outras; sair e entrar de novo fazia sumir), o jogo desenhava blocos sem textura sobre o céu, a poeira e as partículas. O atalho de reaproveitamento da thread de desenho da 0.78 (DrawReplay) volta a vir desligado por padrão, e com ele desligado os retângulos sumiram para quem relatou. Custa cerca de 1 ms por quadro só nas cenas mais pesadas. `SOTC_DRAWREPLAY=1` (Avançado → Variáveis extras) religa.
+- 🐧 **Linux**: os ícones de botão de Xbox vão no AppImage (#481); as threads da placa de vídeo em núcleos próprios também no Linux (SOTC_PIN, como o #464 no Windows); só a geração de quadros FSR 3 é oferecida, sem DLSS, DLSS-G e FSR 4, que dependem de DLLs do Windows (#513). Nada muda no Windows.
+
+### English
+- 🖼️ **Grey and white rectangles over the sky, dust and particles** (#488, #504): in some sessions (seen on RTX 30 cards and now and then on others; restarting the game cleared them), untextured blocks were drawn over the sky, dust and particles. v0.78's draw-thread reuse shortcut (DrawReplay) is off by default again; with it off the rectangles went away for the reporter. It costs about 1 ms a frame, only in the heaviest scenes. `SOTC_DRAWREPLAY=1` (Advanced → Extra variables) turns it back on.
+- 🐧 **Linux**: the Xbox button icons ship in the AppImage (#481); GPU threads on their own cores on Linux too (SOTC_PIN, like #464 on Windows); only FSR 3 frame generation is offered, without DLSS, DLSS-G and FSR 4, which need Windows DLLs (#513). Nothing changes on Windows.
+
 ## 0.79 — 2026-11-30
 - 🖼️ **Intel Arc A-series (A380/A580/A750/A770): modelos 3D pretos corrigidos** (#491): essas placas não têm o recurso de interpolação que o jogo usa (fragment shader barycentrics), como as GTX 10xx. A emulação por geometry shader, que só ligava no driver da NVIDIA, agora liga também no driver da Intel no Windows e no Mesa (ANV) no Linux, só quando o driver não tem o recurso. NVIDIA, AMD e Arc B-series sem mudança. `SOTC_BARYCENTRIC_GS=0` desliga, `=1` força em outro driver.
 - ⚙️ **Menu F1 salva as opções quando o jogo abre pelo RecompLauncher** (#507): aberto direto (`--play`) antes de o lançador do port ter sido aberto alguma vez, o arquivo de configurações ainda não existia e o menu F1 descartava as mudanças sem avisar. Agora o arquivo é criado ao abrir o jogo, e o F1 cria um se ainda faltar.

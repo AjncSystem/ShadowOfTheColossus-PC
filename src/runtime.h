@@ -95,6 +95,13 @@ void runtime_pad_report(void);
 uintptr_t runtime_rtc_resolve(const char *name);
 const char *runtime_file_user_dir(void);
 void runtime_savedata_configure(const char *title);
+/* sotc: local trophies (runtime_trophy.c): the game folder (trophy names) and the title whose
+ * record user/trophies/<title>.txt keeps. */
+void runtime_trophy_configure(const char *app0, const char *title_id);
+/* Loads the record and names once and sends the list to the in-game menu. */
+void runtime_trophy_refresh(void);
+/* Records a trophy the game awarded: the platinum's id when it came with it, else -1. */
+int runtime_trophy_unlock(int id);
 uintptr_t runtime_savedata_resolve(const char *name);
 void runtime_savedata_report(void);
 void runtime_thread_attach_host(const char *name);

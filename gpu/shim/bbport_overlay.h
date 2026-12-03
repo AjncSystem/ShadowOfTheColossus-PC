@@ -39,6 +39,29 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent,
 /// nullptr: none).
 void SetUpscalerLabel(const char* label);
 
+/// sotc: a newly unlocked trophy, for the card at the top right.
+struct TrophyToastInfo {
+    int id = 0;
+    char grade = 0;          // 'P', 'G', 'S', 'B', 0: unknown
+    std::string name, detail, icon; // empty: unknown / none
+    int unlocked = 0, total = 0;    // total 0: unknown
+};
+/// sotc: shows the trophy card for `duration_ms` with the trophy sound. Any thread; cards wait
+/// for the one on screen.
+void ShowTrophy(const TrophyToastInfo& info, int duration_ms);
+
+/// sotc: one trophy for the menu's Trophies tab.
+struct TrophyInfo {
+    int id = 0;
+    char grade = 0;       // 'P', 'G', 'S', 'B', 0: unknown (no trophy key)
+    bool hidden = false;  // its name stays hidden until it is unlocked
+    long long time = 0;   // unlock time as local wall-clock seconds (UTC fields = local), 0: locked
+    std::string name, detail;
+    std::string icon;     // PNG path, empty: none
+};
+/// sotc: the game's trophy list (all of them, or only the unlocked ones without names). Any thread.
+void SetTrophies(std::vector<TrophyInfo> rows, const std::string& title);
+
 /// The menu is open or a text entry is shown: the game's input is held neutral.
 bool CapturesInput();
 

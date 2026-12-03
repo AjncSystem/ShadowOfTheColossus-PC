@@ -416,8 +416,9 @@ UPSCALERS = [('fsr1', ('FSR 1 (AMD, qualquer placa)', 'FSR 1 (AMD, any GPU)')),
              ('fsr4', ('AMD FSR 4.1 (RX 6000+; FSR 3.1 nas outras, experimental)',
                        'AMD FSR 4.1 (RX 6000+; FSR 3.1 on others, experimental)')),
              ('bilinear', ('Bilinear (simples)', 'Bilinear (plain)'))]
-if not IS_WINDOWS:  # AMD's SDK ships as Windows DLLs only (vk_fsr4.cpp)
-    UPSCALERS = [upscaler for upscaler in UPSCALERS if upscaler[0] != 'fsr4']
+if not IS_WINDOWS:  # AMD's SDK ships as Windows DLLs only (vk_fsr4.cpp); DLSS goes through
+    # NVIDIA Streamline, also Windows only (vk_dlssg.cpp, #513)
+    UPSCALERS = [upscaler for upscaler in UPSCALERS if upscaler[0] not in ('fsr4', 'dlss')]
 # Button icons in the game: the PlayStation prompts, or Xbox ones drawn for the port
 # (tools/make_button_icons.py, glyphs/xbox) put in place of the game's textures.
 BUTTON_ICONS = [('ps', ('PlayStation (do jogo)', 'PlayStation (the game\'s)')),
@@ -437,6 +438,13 @@ FRAMEGEN = [('off', ('Desligada', 'Off')),
             ('auto', ('Automática (DLSS-G ou FSR 3, experimental)', 'Automatic (DLSS-G or FSR 3, experimental)')),
             ('dlss', ('NVIDIA DLSS-G (RTX 40/50)', 'NVIDIA DLSS-G (RTX 40/50)')),
             ('fsr', ('AMD FSR 3 (qualquer placa)', 'AMD FSR 3 (any GPU)'))]
+if not IS_WINDOWS:  # DLSS-G needs NVIDIA Streamline, Windows only (vk_dlssg.cpp): FSR 3 only (#513)
+    FRAMEGEN = [mode for mode in FRAMEGEN if mode[0] not in ('auto', 'dlss')]
+# The frame generation help on Linux: DLSS and DLSS-G need NVIDIA's Windows DLLs (#513).
+def linux_fg_note():
+    return '' if IS_WINDOWS else ' ' + _(
+        'No Linux só existe o FSR 3: DLSS e DLSS-G dependem das DLLs da NVIDIA, que só existem para Windows.',
+        "On Linux only FSR 3 is available: DLSS and DLSS-G depend on NVIDIA's DLLs, which exist for Windows only.")
 # DLSS-G multi frame generation (SOTC_DLSSG_FRAMES / SOTC_DLSSG_MODE, Lucas-blip-png #314): the
 # card's limit applies (RTX 40: 2x).
 FG_MULT = [('2', ('2x (padrão)', '2x (default)')), ('3', ('3x (RTX 50)', '3x (RTX 50)')),
@@ -851,6 +859,11 @@ def load_settings():
         if 'SOTC_DLSSG=1' in extra:
             settings['framegen'] = 'auto'
             settings['extra_env'] = ' '.join(item for item in extra if item != 'SOTC_DLSSG=1')
+    if not IS_WINDOWS:  # settings brought from Windows: DLSS, DLSS-G and FSR 4 are Windows only (#513)
+        if settings.get('framegen') in ('auto', 'dlss'):
+            settings['framegen'] = 'fsr'
+        if settings.get('upscaler') in ('dlss', 'fsr4'):
+            settings['upscaler'] = 'fsr1'
     return settings
 
 
@@ -1061,7 +1074,10 @@ def game_environment(s):
     env['SOTC_NEO'] = '1' if s.get('neo') and not is_wide(env['SOTC_OUTPUT_RES']) else '0'
     if s.get('neo') and env['SOTC_NEO'] == '0':
         env['SOTC_NOTE'] = f"{env['SOTC_OUTPUT_RES']} is wider than 16:9: PS4 Pro mode off (it renders 16:9 only)"
-    env['SOTC_FRAMEGEN'] = s.get('framegen') or 'off'
+    framegen = s.get('framegen') or 'off'
+    if not IS_WINDOWS and framegen in ('auto', 'dlss'):  # no DLSS-G off Windows (#513)
+        framegen = 'fsr'
+    env['SOTC_FRAMEGEN'] = framegen
     if s.get('fg_hudless'):  # Lucas-blip-png's option (#206, #210)
         env['SOTC_FG_HUDLESS'] = '1'
     fg_mult = str(s.get('fg_mult') or '2')  # DLSS-G multiplier (#314)
@@ -1129,6 +1145,8 @@ def game_environment(s):
     # its own sizes.
     output = env['SOTC_OUTPUT_RES']
     upscaler = s.get('upscaler', 'fsr1')
+    if not IS_WINDOWS and upscaler in ('dlss', 'fsr4'):  # Windows DLLs only (#513)
+        upscaler = 'fsr1'
     if upscaler in ('dlss', 'fsr4') and env['SOTC_NEO'] == '0':
         env['SOTC_RENDER_RES'] = dlss_render(output, s.get('dlss_mode'))
     elif output not in ('1280x720', '1920x1080') and env['SOTC_NEO'] == '0':
@@ -1980,16 +1998,17 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                    'ela fica desligada e o F8 passa para FSR 3.',
                    "FSR 3 is experimental: on an RTX 3060 the game's real frame rate dropped (24-30 FPS instead of "
                    '40-50), with more stutter and image glitches. DLSS-G only works on RTX 40/50: on other cards '
-                   'it stays off and F8 switches to FSR 3.'))
-        self.row(f, _('Multiplicador do DLSS-G', 'DLSS-G multiplier'), self.choice(f, 'fg_mult', FG_MULT),
-                 _('Só vale com a geração de quadros em DLSS-G. 2x é uma imagem gerada por imagem do jogo; 3x, 4x e '
-                   '6x geram 2, 3 ou 5 (NVIDIA RTX 50; na RTX 40 vale 2x). Dinâmico escolhe sozinho para chegar à '
-                   'taxa da tela (só se o driver suportar; senão vale 6x) e não funciona com limitador de FPS '
-                   'nem V-Sync. Experimental: mais quadros gerados aumentam a latência.',
-                   'Only with frame generation set to DLSS-G. 2x is one generated frame per game frame; 3x, 4x '
-                   'and 6x generate 2, 3 or 5 (NVIDIA RTX 50; RTX 40 stays at 2x). Dynamic picks the number to '
-                   "reach the screen's refresh rate (only if the driver supports it; else it is 6x) and does "
-                   'not work with a frame limiter or V-Sync. Experimental: more generated frames mean more latency.'))
+                   'it stays off and F8 switches to FSR 3.') + linux_fg_note())
+        if IS_WINDOWS:  # DLSS-G only (#513)
+            self.row(f, _('Multiplicador do DLSS-G', 'DLSS-G multiplier'), self.choice(f, 'fg_mult', FG_MULT),
+                     _('Só vale com a geração de quadros em DLSS-G. 2x é uma imagem gerada por imagem do jogo; 3x, 4x e '
+                       '6x geram 2, 3 ou 5 (NVIDIA RTX 50; na RTX 40 vale 2x). Dinâmico escolhe sozinho para chegar à '
+                       'taxa da tela (só se o driver suportar; senão vale 6x) e não funciona com limitador de FPS '
+                       'nem V-Sync. Experimental: mais quadros gerados aumentam a latência.',
+                       'Only with frame generation set to DLSS-G. 2x is one generated frame per game frame; 3x, 4x '
+                       'and 6x generate 2, 3 or 5 (NVIDIA RTX 50; RTX 40 stays at 2x). Dynamic picks the number to '
+                       "reach the screen's refresh rate (only if the driver supports it; else it is 6x) and does "
+                       'not work with a frame limiter or V-Sync. Experimental: more generated frames mean more latency.'))
         self.check(f, 'hdr', _('HDR', 'HDR'),
                    _('Saída HDR10 e a renderização HDR do jogo. Ligue o HDR do Windows antes de jogar.',
                      'HDR10 output and the game\'s HDR rendering. Turn on Windows HDR before playing.'))

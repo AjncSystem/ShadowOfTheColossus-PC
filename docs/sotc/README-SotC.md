@@ -143,8 +143,10 @@ menu (Insert ou L3+R3) lista todos, com ícone e data. Quando todos os outros es
 desbloqueados, o port dá a platina, como o PS4.
 
 Os ícones saem do `sce_sys/trophy/trophy00.trp` da sua cópia do jogo (não precisam de chave)
-e são copiados para `user/trophies/icons/<TÍTULO>/`. Também dá para pôr ícones seus nessa
-pasta (`TROP000.PNG`, `TROP001.PNG`…).
+e são copiados para `user/trophies/icons/<TÍTULO>/`. Ícones seus nessa pasta (`TROP000.PNG`,
+`TROP001.PNG`…) valem para troféus sem ícone no jogo. Para **trocar** o ícone de um troféu (a
+platina é o `TROP000.PNG`), ponha o PNG na subpasta `custom/`: ele tem prioridade sobre o do
+jogo e nunca é sobrescrito. Qualquer tamanho serve (o original é 240x240).
 
 Para os nomes, descrições, categorias e a platina, há dois caminhos. Sem nenhum deles, os
 troféus aparecem só pelo número ("Troféu nº 12").

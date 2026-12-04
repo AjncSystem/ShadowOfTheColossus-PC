@@ -161,6 +161,26 @@ static void check_game_files(void) {
     assert(unlocked_at[0] && unlocked_at[1] && unlocked_at[2]);
     assert(runtime_trophy_unlock(2) == -1 && toasts == 3);
 
+    /* A replacement in custom/ wins over the game's picture, which is still extracted beside it. */
+    {
+        static const unsigned char mine[] = "\x89PNG mine";
+        snprintf(path, sizeof(path), "%s/trophies/icons/CUSA00000/custom/TROP001.PNG", user_dir);
+        write_file(path, mine, sizeof(mine));
+        reset_state();
+        runtime_trophy_refresh();
+        assert(icon_path[1] && strstr(icon_path[1], "/custom/TROP001.PNG"));
+        size_t n = 0;
+        char game_copy[800];
+        snprintf(game_copy, sizeof(game_copy), "%s/trophies/icons/CUSA00000/TROP001.PNG", user_dir);
+        unsigned char *copy = read_file(game_copy, &n);
+        assert(copy && n == sizeof(png) && !memcmp(copy, png, n));
+        free(copy);
+        copy = read_file(path, &n);
+        assert(copy && n == sizeof(mine));   /* untouched */
+        free(copy);
+        remove(path);
+    }
+
     /* A wrong key: recorded by number. */
     setenv("SOTC_TROPHY_KEY", "00000000000000000000000000000000", 1);
     reset_state();

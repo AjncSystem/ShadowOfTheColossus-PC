@@ -13,7 +13,8 @@
  *
  * The trophy pictures (TROP<id>.PNG) are stored unencrypted in the same TRP: they are copied to
  * user/trophies/icons/<TITLE_ID>/ for the overlay, which needs no key. PNGs the user puts there
- * themselves are used too.
+ * themselves are used for trophies the TRP has no picture for; those in its custom/ subfolder
+ * (TROP<id>.PNG) replace the game's own and are never overwritten.
  *
  * The platinum is awarded by the system on PS4, not by the game: once every other trophy is
  * unlocked the port unlocks it too and reports its id to the game (the unlock call's out value). */
@@ -435,6 +436,8 @@ static void make_icon_dir(void) {
     mkdir(path, 0755);
     icon_dir(path, sizeof(path));
     mkdir(path, 0755);
+    strncat(path, "/custom", sizeof(path) - strlen(path) - 1);
+    mkdir(path, 0755);   /* where the user's replacements go */
 }
 
 static int file_size_is(const char *path, size_t size) {
@@ -484,6 +487,23 @@ static int extract_icons(const unsigned char *trp, size_t size) {
         }
         set_icon(id, path);
         ++found;
+    }
+    return found;
+}
+
+/* The user's replacements, user/trophies/icons/<TITLE>/custom/TROP<id>.PNG: they win over the
+ * game's pictures (and over the list's Icone column), and extract_icons never writes there. */
+static int find_custom_icons(void) {
+    char dir[700], path[780];
+    icon_dir(dir, sizeof(dir));
+    int found = 0;
+    for (int id = 0; id < TROPHY_MAX; ++id) {
+        snprintf(path, sizeof(path), "%s/custom/TROP%03d.PNG", dir, id);
+        struct stat st;
+        if (stat(path, &st) == 0 && st.st_size > 0) {
+            set_icon(id, path);
+            ++found;
+        }
     }
     return found;
 }
@@ -752,6 +772,8 @@ static void load_definitions(void) {
         }
     }
     free(trp);
+    const int custom = find_custom_icons();
+    if (custom) sotc_event("TROPHY", SOTC_T("%d ícones personalizados (custom/)", "%d custom trophy icons (custom/)"), custom);
     find_user_icons();
     {
         int icons = 0;

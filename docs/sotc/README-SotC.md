@@ -132,6 +132,49 @@ Desempenho medido no demo da tela de título, modo 60 FPS, i9-13900K + RTX 2060 
 média de ~67 FPS; o trecho mais pesado (a ponte do cânion) fica em 29–34 FPS. No modo
 normal o jogo roda travado em 30 FPS, como no PS4.
 
+## Troféus
+
+O port guarda os troféus que o jogo desbloqueia em `user/trophies/<TÍTULO>.txt` (uma linha
+por troféu, com a data) e mostra um cartão no canto superior direito (ícone, nome, descrição,
+categoria e quantos você já tem), com um som. O volume do som fica na aba **Troféus**
+(Desligado, Baixo, Médio, Alto); para usar outro som, coloque um arquivo
+`user/trophy_sound.wav`. A aba **Troféus** do
+menu (Insert ou L3+R3) lista todos, com ícone e data. Quando todos os outros estão
+desbloqueados, o port dá a platina, como o PS4.
+
+Os ícones saem do `sce_sys/trophy/trophy00.trp` da sua cópia do jogo (não precisam de chave)
+e são copiados para `user/trophies/icons/<TÍTULO>/`. Ícones seus nessa pasta (`TROP000.PNG`,
+`TROP001.PNG`…) valem para troféus sem ícone no jogo. Para **trocar** o ícone de um troféu (a
+platina é o `TROP000.PNG`), ponha o PNG na subpasta `custom/`: ele tem prioridade sobre o do
+jogo e nunca é sobrescrito. Qualquer tamanho serve (o original é 240x240).
+
+Para os nomes, descrições, categorias e a platina, há dois caminhos. Sem nenhum deles, os
+troféus aparecem só pelo número ("Troféu nº 12").
+
+1. **A chave de troféus do seu PS4** (a `ReleaseTrophyKey`, 32 dígitos hexadecimais): o port
+   lê os textos do `trophy00.trp`, no idioma do jogo quando houver. Informe a chave por:
+   - arquivo `user/trophy_key.txt` com os 32 dígitos (espaços e hífens são ignorados);
+   - variável `SOTC_TROPHY_KEY=<32 dígitos>`;
+   - variável `SOTC_TROPHY_KEYS=<caminho do keys.json do shadPS4>` (lê `ReleaseTrophyKey`).
+2. **Uma lista dos troféus**, em `user/trophy_list.csv` (ou `.txt`, ou o arquivo da
+   variável `SOTC_TROPHY_LIST`). Sem ela, vale a `bin/trophy_list.csv` que vier com o port,
+   se houver; a sua tem prioridade. A primeira linha nomeia as colunas; separador `,` `;` ou tab:
+
+   ```
+   ID,Icone,Tipo,Nome_PT,Descricao_PT,Nome_EN,Descricao_EN
+   001,TROP001.PNG,Ouro,"Nome do troféu","O que ele pede","Trophy name","What it asks"
+   ```
+
+   Só `ID` e `Nome` são obrigatórias. `Tipo`: Platina, Ouro, Prata ou Bronze (ou em inglês).
+   Com colunas `_PT`, `_EN` etc., vale a do idioma do jogo; sem sufixo, vale para todos.
+   `Oculto` (sim/não) e `Icone` (um PNG da pasta de ícones) são opcionais.
+
+Para zerar os troféus, feche o jogo e apague `user/trophies/<TÍTULO>.txt` (ou só a linha de
+um troféu). O jogo pode dar de novo, ao carregar um save, os troféus que ele já cumpre.
+
+A chave, a lista e os arquivos do jogo são seus: não vêm com o port. Os troféus ganhos antes
+de pôr a chave ou a lista continuam valendo.
+
 ## Perguntas comuns
 
 - **DirectX 11/12?** Não. O núcleo de vídeo (shadPS4) traduz a GPU do PS4 para Vulkan; os

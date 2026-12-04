@@ -91,6 +91,8 @@ cp scripts/prepare.py scripts/link_libc.py scripts/link_modules.py scripts/conte
 cp sotc.py SotC.bat LICENSE CHANGELOG.md "$dest/"
 cp recomplauncher.json "$dest/"
 cp docs/sotc/README-SotC.md "$dest/README.md"
+# sotc: the trophy names and descriptions (bin/trophy_list.csv; a user/trophy_list.csv wins).
+cp packaging/sotc/trophy_list.csv "$dest/bin/"
 cat > "$dest/sotc.ini" <<'EOF'
 # Shadow of the Colossus PC - settings (see README.md)
 # Folder of your game dump (the one with eboot.bin): CUSA08809 (EU) or CUSA08034 (US):

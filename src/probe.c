@@ -2375,6 +2375,8 @@ int main(int argc, char **argv) {
             runtime_savedata_configure(id);
         char title_id[16]="";
         if (sfo_value(sfo,"TITLE_ID",title_id,sizeof(title_id),NULL)) runtime_content_title(title_id);
+        /* sotc: trophies follow the saves' title (the EU and US releases keep their own). */
+        runtime_trophy_configure(app0, id[0] ? id : title_id);
     }
     bbgpu_register_kernel();
 #ifdef _WIN32

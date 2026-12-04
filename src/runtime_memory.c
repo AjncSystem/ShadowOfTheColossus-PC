@@ -1578,7 +1578,12 @@ void *runtime_low_map(size_t size, int prot) {
  * per op and the reusable-bind key of a draw is compared field by field instead of hashed. Exact
  * (SOTC_DRAWREPLAY_VERIFY=1: 0 differences against the hash in >30 M comparisons); -1.2 +- 0.33 ms of draw thread and
  * +2.7 +- 0.8 FPS in the heavy temple (docs/sotc/DRAW-REPLAY.md). SOTC_DRAWREPLAY=0 pins the old path (toggle_env_pins). */
-uint64_t runtime_disabled_optimizations=UINT64_C(1)<<20 | UINT64_C(1)<<39 | UINT64_C(1)<<59 | UINT64_C(1)<<60; /* sotc: 59, 60 off as in Lukto02 #308 */
+/* sotc (0.79.1, #488): bit 41 (DrawReplay) set = off by default again. With it on, some sessions (RTX 30 cards, also
+ * seen on the developer's PC now and then; a restart cleared it) drew grey/white rectangles over the sky, dust and
+ * particles; SOTC_DRAWREPLAY=0 or SOTC_FAST_BIND=0 cleared them for the reporter. Not reproduced under
+ * SOTC_DRAWREPLAY_VERIFY (0 key/hash mismatches in >100 M checks), so the cause is still open.
+ * SOTC_DRAWREPLAY=1 turns it back on. */
+uint64_t runtime_disabled_optimizations=UINT64_C(1)<<20 | UINT64_C(1)<<39 | UINT64_C(1)<<41 | UINT64_C(1)<<59 | UINT64_C(1)<<60; /* sotc: 59, 60 off as in Lukto02 #308 */
 /* Speculative readers of guest memory (GPU draw-preparation workers) register a recovery
  * point: a fault on that thread jumps back to it instead of terminating (probe.c). */
 __thread sigjmp_buf *runtime_fault_recover;

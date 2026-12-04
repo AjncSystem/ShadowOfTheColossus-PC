@@ -696,6 +696,10 @@ void BuildItems() {
                 SaveLauncherSetting("upscaler", "\"" + std::string(keys[i]) + "\"");
             }
         };
+#ifndef _WIN32
+        // DLSS (NVIDIA Streamline) and FSR 4 (AMD's SDK) ship as Windows DLLs only (#513).
+        up.choice_ok = [](int i) { return i != 1 && i != 2; };
+#endif
         up.restart_pending = [] {
             const std::string now = LoadLauncherSetting("upscaler");
             return !now.empty() && (now == "dlss" || now == "fsr4" || UpscalerAtStartIsTemporal()) &&

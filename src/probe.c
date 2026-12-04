@@ -32,6 +32,10 @@
 #include <execinfo.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sched.h>
+#include <dirent.h>
+#include <pthread.h>
+#include <time.h>
 #endif
 
 typedef struct { uint64_t address, size, flags; } Segment;
@@ -1756,6 +1760,114 @@ static uint64_t patch_tcb_loads(const Segment *segments, uint64_t count) {
     return patched;
 }
 #endif
+#ifndef _WIN32
+/* sotc: SOTC_PIN on Linux, the same placement as the Windows thread_placement above (#464):
+ * draw / command processor / recorder each get the lowest logical CPU of physical cores 1, 2, 3,
+ * the rest of those cores stays empty and every other thread of the process keeps the remaining
+ * CPUs, only while the game shows 25 frames a second or more. Topology from sysfs, threads from
+ * /proc/self/task; Linux keeps 15 characters of a thread name ("shadPS4:GpuDraw",
+ * "shadPS4:GpuComm...", "shadPS4:GpuReco..."). Thread priorities (SOTC_PIN_PRIO) are not changed:
+ * raising them needs privileges a game does not have. */
+typedef struct { cpu_set_t cpus; int first; } PinCore;
+static int pin_core_order(const void *a, const void *b) {
+    return ((const PinCore *)a)->first-((const PinCore *)b)->first;
+}
+static int pin_parse_list(const char *text, cpu_set_t *set) {
+    CPU_ZERO(set);
+    int count=0;
+    for (const char *p=text; *p && *p!='\n';) {
+        char *end; long lo=strtol(p,&end,10), hi=lo;
+        if (end==p) break;
+        if (*end=='-') { p=end+1; hi=strtol(p,&end,10); }
+        for (long c=lo; c<=hi && c<CPU_SETSIZE; ++c) { CPU_SET((int)c,set); ++count; }
+        p=*end==',' ? end+1 : end;
+    }
+    return count;
+}
+static void *thread_placement(void *unused) {
+    (void)unused;
+    const char *mode=getenv("SOTC_PIN");
+    if (mode && mode[0]=='0') return NULL;
+    cpu_set_t process_mask;
+    if (sched_getaffinity(0,sizeof(process_mask),&process_mask)) return NULL;
+    static PinCore cores[256];
+    int core_count=0, smt=1;
+    cpu_set_t seen; CPU_ZERO(&seen);
+    for (int cpu=0; cpu<CPU_SETSIZE && core_count<256; ++cpu) {
+        if (!CPU_ISSET(cpu,&process_mask) || CPU_ISSET(cpu,&seen)) continue;
+        char path[96], text[256];
+        snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list",cpu);
+        FILE *f=fopen(path,"r");
+        if (!f) return NULL;
+        const int ok=fgets(text,sizeof(text),f)!=NULL;
+        fclose(f);
+        if (!ok) return NULL;
+        PinCore *core=&cores[core_count];
+        const int threads=pin_parse_list(text,&core->cpus);
+        if (threads<1) return NULL;
+        if (threads<2) smt=0;
+        CPU_AND(&core->cpus,&core->cpus,&process_mask);
+        CPU_OR(&seen,&seen,&core->cpus);
+        core->first=cpu;
+        ++core_count;
+    }
+    qsort(cores,core_count,sizeof(cores[0]),pin_core_order);
+    const int forced=mode && mode[0]=='1';
+    if (core_count<4 || (!forced && (!smt || core_count<6))) return NULL;
+    cpu_set_t pinned[3], others=process_mask;
+    for (int i=0;i<3;++i) {
+        CPU_ZERO(&pinned[i]);
+        CPU_SET(cores[i+1].first,&pinned[i]);
+        for (int c=0;c<CPU_SETSIZE;++c) if (CPU_ISSET(c,&cores[i+1].cpus)) CPU_CLR(c,&others);
+    }
+    if (!CPU_COUNT(&others)) return NULL;
+    static const char *wanted[3]={"GpuDraw","GpuComm","GpuReco"};
+    const pid_t self=(pid_t)syscall(SYS_gettid);
+    int told=0, placed_mode=-1;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    uint64_t flips_before=bbgpu_flip_count();
+    double time_before=(double)now.tv_sec*1000.0+(double)now.tv_nsec/1e6;
+    for (;;) {
+        sleep(told ? 1 : 2);
+        const uint64_t flips_now=bbgpu_flip_count();
+        clock_gettime(CLOCK_MONOTONIC,&now);
+        const double time_now=(double)now.tv_sec*1000.0+(double)now.tv_nsec/1e6;
+        const double elapsed=time_now>time_before ? time_now-time_before : 1.0;
+        const double fps=(double)(flips_now-flips_before)*1000.0/elapsed;
+        flips_before=flips_now; time_before=time_now;
+        const int playing=fps>=25.0;
+        if (playing==placed_mode && playing==0) continue; /* already released */
+        placed_mode=playing;
+        DIR *tasks=opendir("/proc/self/task");
+        if (!tasks) continue;
+        int placed=0;
+        for (struct dirent *e; (e=readdir(tasks));) {
+            const pid_t tid=(pid_t)atoi(e->d_name);
+            if (tid<=0 || tid==self) continue;
+            const cpu_set_t *mask=playing ? &others : &process_mask;
+            char path[64], name[32]={0};
+            snprintf(path,sizeof(path),"/proc/self/task/%d/comm",(int)tid);
+            FILE *f=fopen(path,"r");
+            if (f) { if (!fgets(name,sizeof(name),f)) name[0]=0; fclose(f); }
+            for (int i=0;i<3;++i) if (strstr(name,wanted[i])) {
+                if (playing) mask=&pinned[i];
+                ++placed;
+            }
+            sched_setaffinity(tid,sizeof(*mask),mask); /* a thread that just ended: ESRCH, ignored */
+        }
+        closedir(tasks);
+        if (!told && playing && placed==3) {
+            told=1;
+            int first_other=-1;
+            for (int c=0;c<CPU_SETSIZE;++c) if (CPU_ISSET(c,&others)) { first_other=c; break; }
+            fprintf(stderr,"Runtime: thread placement: GPU draw / command processor / recorder on logical CPUs %d, %d, %d (own cores); the rest on %d CPUs from %d\n",
+                    cores[1].first,cores[2].first,cores[3].first,CPU_COUNT(&others),first_other);
+        }
+    }
+    return NULL;
+}
+#endif
 #ifdef _WIN32
 /* The engine times itself with inline rdtsc ((now - start) / frequency, unsigned). Some
  * systems do not keep the cores' TSCs in step (a Ryzen 9 5900X under Hyper-V: each core about
@@ -2382,6 +2494,8 @@ int main(int argc, char **argv) {
     struct sigaction alarm_action = {0}; alarm_action.sa_sigaction = watchdog; alarm_action.sa_flags = SA_SIGINFO;
     sigemptyset(&alarm_action.sa_mask); sigaction(SIGALRM, &alarm_action, NULL);
     alarm(timeout_seconds); /* 0 disables the watchdog */
+    pthread_t placement;
+    if (!pthread_create(&placement,NULL,thread_placement,NULL)) pthread_detach(placement);
 #endif
     FILE *f = fopen(argv[1], "rb");
     if (!f) fail("cannot open boot file; run prepare.py first");

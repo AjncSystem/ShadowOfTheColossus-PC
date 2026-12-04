@@ -33,10 +33,22 @@ class RenderSizeTests(unittest.TestCase):
         env = launcher.game_environment({**launcher.APP_DEFAULTS, 'output_res': 'window', 'neo': True})
         self.assertEqual((env['SOTC_NEO'], env['SOTC_RENDER_RES']), ('1', 'window'))
 
-    def test_window_output_with_dlss_renders_smaller(self):
+    @unittest.skipUnless(sys.platform == 'win32', 'DLSS needs Windows')
+    def test_window_output_with_dlss_renders_smaller_on_windows(self):
         env = launcher.game_environment({**launcher.APP_DEFAULTS, 'output_res': 'window', 'upscaler': 'dlss',
                                          'dlss_mode': 'performance'})
         self.assertEqual(env['SOTC_RENDER_SCALE'], '2.0')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'checks the Linux fallback')
+    def test_window_output_with_windows_upscalers_uses_fsr1_on_linux(self):
+        for upscaler in ('dlss', 'fsr4'):
+            with self.subTest(upscaler=upscaler):
+                env = launcher.game_environment({**launcher.APP_DEFAULTS, 'output_res': 'window',
+                                                 'upscaler': upscaler, 'dlss_mode': 'performance'})
+                self.assertEqual(env['SOTC_RENDER_RES'], 'window')
+                self.assertEqual(env['BB_FSR1'], '1')
+                self.assertIsNone(env.get('SOTC_RENDER_SCALE'))
+                self.assertIsNone(env.get('SOTC_UPSCALER'))
 
     def test_window_is_the_first_output_choice(self):
         self.assertEqual(launcher.OUTPUTS[0][0], 'window')

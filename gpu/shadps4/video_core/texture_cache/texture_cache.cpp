@@ -110,12 +110,34 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
         const char* v = std::getenv("SOTC_VRAM_GC_PERCENT");
         return std::clamp<u64>(v ? std::strtoull(v, nullptr, 10) : 60ull, 30ull, 95ull);
     }();
-    critical_gc_memory = std::min<u64>(critical_gc_memory, device_local_memory * gc_percent / 100);
+    // sotc (#525): on big cards a percentage leaves far more room than needed: 60% of a 16 GB
+    // card puts pressure and critical both at 9.6 GB, and after ~50 min of new areas the
+    // working set reached it (9.3-9.5 GB): the collector jumped straight to aggressive and
+    // evicted textures still in use (16-18 FPS after an area load). SOTC_VRAM_HEADROOM_MB
+    // (the launcher's "Normal" passes 4096; 0 = off) keeps that much free instead when it
+    // allows more than the percentage: 12 GB -> 66%, 16 GB -> 75%, 24 GB -> 83%; 10 GB and
+    // smaller keep the percentage.
+    static const u64 headroom = [] {
+        const char* v = std::getenv("SOTC_VRAM_HEADROOM_MB");
+        return (v ? std::strtoull(v, nullptr, 10) : 0ull) << 20;
+    }();
+    u64 critical_cap = static_cast<u64>(device_local_memory) * gc_percent / 100;
+    if (headroom != 0 && static_cast<u64>(device_local_memory) > headroom) {
+        critical_cap = std::max<u64>(critical_cap, static_cast<u64>(device_local_memory) - headroom);
+    }
+    critical_gc_memory = std::min<u64>(critical_gc_memory, critical_cap);
     pressure_gc_memory = std::min<u64>(pressure_gc_memory, critical_gc_memory);
     SotcStats::vram_budget = static_cast<u64>(device_local_memory);
     LOG_INFO(Render, "Video memory budget {} MB: collection from {} MB, pressure {} MB, critical {} MB",
              device_local_memory >> 20, trigger_gc_memory >> 20, pressure_gc_memory >> 20,
              critical_gc_memory >> 20);
+    // sotc (#525): in the player's log too, so a report shows where the collector starts.
+    SotcEvent::Log("TEXTURE",
+                   SotcUi::T("Memória de vídeo %llu MB: limpeza de texturas a partir de %llu MB, forte a partir de %llu MB",
+                             "Video memory %llu MB: texture cleanup from %llu MB, aggressive from %llu MB"),
+                   static_cast<unsigned long long>(device_local_memory >> 20),
+                   static_cast<unsigned long long>(pressure_gc_memory >> 20),
+                   static_cast<unsigned long long>(critical_gc_memory >> 20));
 }
 
 TextureCache::~TextureCache() = default;

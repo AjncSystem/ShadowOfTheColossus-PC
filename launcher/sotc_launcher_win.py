@@ -1043,6 +1043,9 @@ def game_environment(s):
     if light and vram_use in ('high', 'max'):
         vram_use = 'normal'  # sotc: "High"/"Maximum" (Extreme mode) hold more than such a card has
     env['SOTC_VRAM_GC_PERCENT'], env['SOTC_ARENA_EVICT_MB'] = VRAM_LIMITS.get(vram_use, VRAM_LIMITS['normal'])
+    if vram_use not in ('low', 'high', 'max'):
+        # sotc (#525): "Normal" keeps 4 GB free instead of 40% on cards over 10 GB (texture_cache.cpp).
+        env.setdefault('SOTC_VRAM_HEADROOM_MB', '4096')
     if light:
         env.setdefault('SOTC_STAGING_KEEP_VRAM_MB', '0')
     env['SOTC_VOLUME'] = str(s.get('volume') or '100')

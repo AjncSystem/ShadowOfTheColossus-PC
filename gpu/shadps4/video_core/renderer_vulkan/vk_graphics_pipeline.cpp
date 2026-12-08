@@ -2,7 +2,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 #include <boost/container/small_vector.hpp>
 
 #include "common/assert.h"
@@ -26,6 +34,123 @@ static constexpr std::array LogicalStageToStageBit = {
     vk::ShaderStageFlagBits::eGeometry,
     vk::ShaderStageFlagBits::eCompute,
 };
+
+// sotc: diagnostics of Profile::barycentric_via_gs, for the Intel Arc A-series reports (models
+// still black or missing with the emulation on, issue #191 / AjncSystem #491): what the emulation
+// geometry shader outputs against the device limits, and the pipelines that get none. They only
+// read the modules: no shader changes (the shader cache stays valid). Cold path: once per
+// pipeline built, only with the emulation on.
+namespace {
+
+struct GsOutputs {
+    u32 components{}; ///< components of the outputs that have a Location
+    u32 locations{};  ///< highest location used + 1
+};
+
+/// Counted from the module itself, so that geometry shaders read from the pipeline cache count
+/// as well (the pixel shader's interpolation data they were made from is not stored).
+GsOutputs CountGsOutputs(std::span<const u32> spv) {
+    constexpr u32 OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypeArray = 28;
+    constexpr u32 OpTypePointer = 32, OpConstant = 43, OpVariable = 59, OpDecorate = 71;
+    constexpr u32 DecorationLocation = 30, StorageClassOutput = 3;
+    struct Size {
+        u32 components{}, locations{};
+    };
+    std::unordered_map<u32, Size> types;        // pointers have the size of what they point to
+    std::unordered_map<u32, u32> constants;     // array lengths
+    std::unordered_map<u32, u32> locations;     // decorated id -> Location
+    std::vector<std::pair<u32, u32>> variables; // output variable id, its pointer type
+    for (size_t i = 5; i < spv.size();) {
+        const u32 op = spv[i] & 0xffff;
+        const u32 count = spv[i] >> 16;
+        if (count == 0 || i + count > spv.size()) {
+            break;
+        }
+        const u32* w = &spv[i];
+        if ((op == OpTypeInt || op == OpTypeFloat) && count >= 2) {
+            types[w[1]] = {1, 1};
+        } else if (op == OpTypeVector && count >= 4) {
+            types[w[1]] = {w[3], 1};
+        } else if (op == OpTypeArray && count >= 4) {
+            const Size element = types[w[2]];
+            const u32 length = constants[w[3]];
+            types[w[1]] = {element.components * length, element.locations * length};
+        } else if (op == OpTypePointer && count >= 4) {
+            types[w[1]] = types[w[3]];
+        } else if (op == OpConstant && count >= 4) {
+            constants[w[2]] = w[3];
+        } else if (op == OpVariable && count >= 4 && w[3] == StorageClassOutput) {
+            variables.emplace_back(w[2], w[1]);
+        } else if (op == OpDecorate && count >= 4 && w[2] == DecorationLocation) {
+            locations[w[1]] = w[3];
+        }
+        i += count;
+    }
+    GsOutputs outputs;
+    for (const auto& [id, type] : variables) {
+        const auto location = locations.find(id);
+        if (location == locations.end()) {
+            continue; // the built-in block
+        }
+        const Size size = types[type];
+        outputs.components += size.components;
+        outputs.locations = std::max(outputs.locations, location->second + size.locations);
+    }
+    return outputs;
+}
+
+/// One line at the first geometry shader, then one for each new maximum that is over a limit.
+void NoteBarycentricGs(const Instance& instance, std::span<const u32> spv, u64 fs_hash,
+                       bool preloading) {
+    // gl_Position, gl_PointSize, gl_ClipDistance[1], gl_CullDistance[1]: the block it declares.
+    constexpr u32 BuiltIn = 7;
+    const GsOutputs outputs = CountGsOutputs(spv);
+    const auto& limits = instance.GetLimits();
+    const u32 total = (outputs.components + BuiltIn) * 3; // it emits three vertices
+    // A location counts as four components against the limits, whatever its type.
+    const u32 widest = std::max(outputs.components + BuiltIn, outputs.locations * 4);
+    const bool over = widest > limits.maxGeometryOutputComponents ||
+                      std::max(outputs.components, outputs.locations * 4) >
+                          limits.maxFragmentInputComponents ||
+                      total > limits.maxGeometryTotalOutputComponents;
+    static std::mutex mutex;
+    static bool first = true;
+    static GsOutputs max;
+    std::scoped_lock lock{mutex};
+    const bool new_max = outputs.components > max.components || outputs.locations > max.locations;
+    max.components = std::max(max.components, outputs.components);
+    max.locations = std::max(max.locations, outputs.locations);
+    if (!first && !(new_max && over)) {
+        return;
+    }
+    first = false;
+    std::fprintf(stderr,
+                 "SOTC BARYCENTRIC GS outputs: %u components in %u locations (+%u built-in, 3 "
+                 "vertices: %u in total), pixel shader %016llx%s; device limits: "
+                 "maxGeometryOutputComponents %u, maxFragmentInputComponents %u, "
+                 "maxGeometryTotalOutputComponents %u%s\n",
+                 outputs.components, outputs.locations, BuiltIn, total,
+                 static_cast<unsigned long long>(fs_hash), preloading ? " (from the cache)" : "",
+                 limits.maxGeometryOutputComponents, limits.maxFragmentInputComponents,
+                 limits.maxGeometryTotalOutputComponents, over ? " - OVER A LIMIT" : "");
+}
+
+/// A pipeline whose pixel shader needs the emulation (or may: `need_known` false, a pipeline
+/// read from the cache) but that cannot get the geometry shader. Once per pixel shader, 16 lines.
+void NoteBarycentricGsMissing(u64 fs_hash, bool need_known, const std::string& why) {
+    static std::mutex mutex;
+    static std::unordered_set<u64> seen;
+    std::scoped_lock lock{mutex};
+    if (seen.size() >= 16 || !seen.insert(fs_hash).second) {
+        return;
+    }
+    std::fprintf(stderr, "SOTC BARYCENTRIC GS missing: pixel shader %016llx %s, the pipeline has %s\n",
+                 static_cast<unsigned long long>(fs_hash),
+                 need_known ? "needs it" : "may need it (not stored in the pipeline cache)",
+                 why.c_str());
+}
+
+} // Anonymous namespace
 
 GraphicsPipeline::GraphicsPipeline(
     const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,
@@ -242,6 +367,30 @@ GraphicsPipeline::GraphicsPipeline(
         if (Shader::Backend::SPIRV::NeedsBarycentricGs(fs_runtime, *fs_stage_info)) {
             sdata.gs = Shader::Backend::SPIRV::EmitBarycentricGeometryShader(fs_runtime,
                                                                              *fs_stage_info);
+        }
+    }
+    // sotc: diagnostics only (see NoteBarycentricGs above); SOTC_BARYCENTRIC_GS_DIAG=0 silences
+    // them.
+    static const bool gs_diag = [] {
+        const char* v = std::getenv("SOTC_BARYCENTRIC_GS_DIAG");
+        return !v || v[0] != '0';
+    }();
+    if (gs_diag && profile.barycentric_via_gs && fs_stage_info) {
+        const bool guest_gs = infos[u32(Shader::SwStage::Geometry)] != nullptr;
+        const bool guest_tess = infos[u32(Shader::SwStage::TessellationEval)] != nullptr;
+        if (!sdata.gs.empty()) {
+            NoteBarycentricGs(instance, sdata.gs, fs_stage_info->pgm_hash, preloading);
+        } else if (guest_gs || guest_tess || !triangles) {
+            // Loads and interpolation qualifiers are not in the pipeline cache: for a preloaded
+            // pipeline the need is unknown.
+            if (preloading ||
+                Shader::Backend::SPIRV::NeedsBarycentricGs(
+                    runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs, *fs_stage_info)) {
+                NoteBarycentricGsMissing(fs_stage_info->pgm_hash, !preloading,
+                                         guest_gs     ? "a guest geometry shader"
+                                         : guest_tess ? "guest tessellation"
+                                                      : "topology " + vk::to_string(topology));
+            }
         }
     }
     if (!sdata.gs.empty()) {

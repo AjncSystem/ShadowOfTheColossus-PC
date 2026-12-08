@@ -3829,6 +3829,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             // descriptors the previous draw left (what a hit would have reused).
             verify_pending = true;
             verify_uploads = SotcStats::thread_data_events;
+            verify_buf_uploads = SotcStats::uploads.load(std::memory_order_relaxed);
+            verify_img_refreshes = SotcStats::image_refreshes.load(std::memory_order_relaxed);
         }
         push_data = input_push;
     } else {
@@ -3890,6 +3892,29 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         // A reused bind skips the uploads the full bind did: same handles, new bytes.
         if (same && verify_uploads != SotcStats::thread_data_events) {
             ++content;
+            // sotc: what a reused bind would have missed: which kind of upload, whether a write
+            // arrived during this bind (epoch moved: a race the next draw sees) or none did (a
+            // change the reuse test does not see), and the shaders.
+            if (content <= 40) {
+                const auto& st = pipeline->GetStages();
+                std::fprintf(stderr,
+                             "SOTC FAST_BIND_VERIFY new data: buffer uploads +%llu, image refreshes "
+                             "+%llu, epoch %s (%llu -> %llu), tick %llu, vs %#llx ps %#llx, dma %d\n",
+                             static_cast<unsigned long long>(
+                                 SotcStats::uploads.load(std::memory_order_relaxed) - verify_buf_uploads),
+                             static_cast<unsigned long long>(
+                                 SotcStats::image_refreshes.load(std::memory_order_relaxed) -
+                                 verify_img_refreshes),
+                             SotcStats::mem_epoch.load(std::memory_order_acquire) == pre_epoch
+                                 ? "SAME" : "moved",
+                             static_cast<unsigned long long>(pre_epoch),
+                             static_cast<unsigned long long>(
+                                 SotcStats::mem_epoch.load(std::memory_order_acquire)),
+                             static_cast<unsigned long long>(scheduler.CurrentTick()),
+                             static_cast<unsigned long long>(st[3] ? st[3]->pgm_hash : 0),
+                             static_cast<unsigned long long>(st[0] ? st[0]->pgm_hash : 0),
+                             int(uses_dma));
+            }
         }
         if (!same && bad < 6) {
             for (size_t i = 0; i < buffer_infos.size() && i < verify_buffers.size(); ++i) {

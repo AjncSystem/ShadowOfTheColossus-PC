@@ -468,8 +468,10 @@ GraphicsPipeline::GraphicsPipeline(
         std::fprintf(stderr, "SOTC PIPE TRACE pipeline%s%s\n", preloading ? " (preload)" : "",
                      line.c_str());
     }
-    auto [pipeline_result, pipe] =
-        device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+    auto [pipeline_result, pipe] = [&] {
+        const DriverCacheGate::Use cache_use; // sotc: not while the driver cache is being read
+        return device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+    }();
     if (pipeline_result != vk::Result::eSuccess && preloading) {
         // sotc: the driver can refuse a pipeline rebuilt from the cache (ErrorUnknown on AMD).
         // Left without a handle, the preload drops it and the game compiles it when it is drawn.

@@ -47,6 +47,27 @@ static bool DriverCacheEnabled() {
     return enabled;
 }
 
+// sotc: the quiet mode's save while playing (SaveDriverCacheQuiet): the seconds without any
+// pipeline creation it waits for. SOTC_DRIVER_CACHE_IDLE_SAVE=0 turns it off (the cache is then
+// only saved when the window is closed), another number changes the seconds.
+static constexpr s64 DriverCacheDefaultQuietSeconds = 10;
+static s64 DriverCacheIdleSaveSeconds() {
+    static const s64 seconds = [] {
+        const char* v = std::getenv("SOTC_DRIVER_CACHE_IDLE_SAVE");
+        return v ? s64{std::clamp(std::atoi(v), 0, 3600)} : DriverCacheDefaultQuietSeconds;
+    }();
+    return seconds;
+}
+
+/// sotc: the PipelineCache SaveDriverCacheAtExit saves (quiet mode only).
+static std::atomic<PipelineCache*> driver_cache_at_exit{nullptr};
+
+void SaveDriverCacheAtExit() {
+    if (PipelineCache* cache = driver_cache_at_exit.load(std::memory_order_acquire)) {
+        cache->SaveDriverCacheQuiet(true);
+    }
+}
+
 static std::filesystem::path DriverCachePath() {
     const auto dir = Common::FS::GetUserPath(Common::FS::PathType::CacheDir);
     std::error_code ec;
@@ -520,16 +541,49 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     if (!driver_cache_data.empty()) {
         std::fprintf(stderr, "SOTC driver cache: %zu KB loaded\n", driver_cache_data.size() >> 10);
     }
-    if (DriverCacheEnabled()) {
+    // sotc: Intel's Windows driver crashed (read of 0x190 inside igvk64.dll) in the periodic save
+    // below, on the saver thread, while pipeline workers were compiling in the driver (Arc A580,
+    // issue #191, AjncSystem #491 / #505). A community build with a lock around creation and
+    // vkGetPipelineCacheData still crashed at its first periodic save, so on that driver there is
+    // no periodic save at all (quiet mode): the cache is read only after DriverCacheIdleSaveSeconds
+    // without a pipeline created and with DriverCacheGate held, and once more when the window is
+    // closed. SOTC_DRIVER_CACHE_PERIODIC=1 / 0 forces the periodic / the quiet mode on any driver.
+    driver_cache_quiet = [&] {
+        const char* v = std::getenv("SOTC_DRIVER_CACHE_PERIODIC");
+        if (v && (v[0] == '0' || v[0] == '1')) {
+            return v[0] == '0';
+        }
+        return instance.GetDriverID() == vk::DriverId::eIntelProprietaryWindows;
+    }();
+    if (DriverCacheEnabled() && driver_cache_quiet) {
+        std::fprintf(stderr,
+                     "SOTC driver cache: quiet mode (no periodic save; saved after %lld s without "
+                     "new pipelines%s and when the window is closed)\n",
+                     static_cast<long long>(DriverCacheIdleSaveSeconds()
+                                                ? DriverCacheIdleSaveSeconds()
+                                                : DriverCacheDefaultQuietSeconds),
+                     DriverCacheIdleSaveSeconds() ? "" : ", not while playing");
+        driver_cache_at_exit.store(this, std::memory_order_release);
+    }
+    if (DriverCacheEnabled() && (!driver_cache_quiet || DriverCacheIdleSaveSeconds() != 0)) {
         // New pipelines (first visits) are saved every minute while playing: the game is often
         // closed by killing the process, which skips the destructor.
         driver_cache_saver = std::jthread([this](std::stop_token stop) {
+            // sotc: it had no name in the crash reports' thread lists.
+            Common::SetCurrentThreadName("shadPS4:DriverCacheSaver");
             std::mutex m;
             std::condition_variable_any cv;
+            // The quiet mode looks every second whether the pipeline creation has gone quiet.
+            const auto period = std::chrono::seconds{driver_cache_quiet ? 1 : 60};
             while (!stop.stop_requested()) {
                 std::unique_lock lk{m};
-                cv.wait_for(lk, stop, std::chrono::seconds{60}, [] { return false; });
-                if (!stop.stop_requested()) {
+                cv.wait_for(lk, stop, period, [] { return false; });
+                if (stop.stop_requested()) {
+                    break;
+                }
+                if (driver_cache_quiet) {
+                    SaveDriverCacheQuiet(false);
+                } else {
                     SaveDriverCache();
                 }
             }
@@ -553,30 +607,122 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
 }
 
 PipelineCache::~PipelineCache() {
-    if (driver_cache_saver.joinable()) {
+    PipelineCache* self = this;
+    driver_cache_at_exit.compare_exchange_strong(self, nullptr);
+    const bool had_saver = driver_cache_saver.joinable();
+    if (had_saver) {
         driver_cache_saver.request_stop();
         driver_cache_saver.join();
-        SaveDriverCache();
+    }
+    // sotc: the pipeline workers are stopped and joined before the last save, not after it by
+    // the members' destructors: nothing may be inside a create call while the driver's cache is
+    // read (see the constructor). They were the first members destroyed anyway.
+    for (auto& worker : async_workers) {
+        worker.request_stop();
+    }
+    async_workers.clear();
+    if (had_saver || driver_cache_quiet) {
+        std::scoped_lock lk{driver_cache_save_mutex};
+        std::unique_lock gate{DriverCacheGate::mutex};
+        const std::vector<u8> data = ReadDriverCache();
+        gate.unlock();
+        WriteDriverCache(data, "at shutdown");
     }
 }
 
 void PipelineCache::SaveDriverCache() {
-    if (!DriverCacheEnabled() || !pipeline_cache) {
+    // sotc: in the quiet mode only SaveDriverCacheQuiet reads the driver's cache (this is also
+    // called right after the warm-up, with the pipeline workers still building the preload).
+    if (!DriverCacheEnabled() || !pipeline_cache || driver_cache_quiet) {
         return;
     }
     std::scoped_lock lk{driver_cache_save_mutex};
+    WriteDriverCache(ReadDriverCache(), nullptr);
+}
+
+void PipelineCache::SaveDriverCacheQuiet(bool at_exit) {
+    if (!DriverCacheEnabled() || !pipeline_cache || !driver_cache_quiet) {
+        return;
+    }
+    std::unique_lock lk{driver_cache_save_mutex, std::defer_lock};
+    if (at_exit) {
+        // The window thread must not hang on a save the saver thread is writing.
+        if (!lk.try_lock()) {
+            return;
+        }
+    } else {
+        lk.lock();
+    }
+    const s64 idle = DriverCacheIdleSaveSeconds();
+    const s64 quiet_ns = (idle ? idle : DriverCacheDefaultQuietSeconds) * 1'000'000'000;
+    // At most one read a minute while playing: the driver serializes ~90 MB each time.
+    static constexpr s64 MinIntervalNs = 60ll * 1'000'000'000;
+    const auto still_busy = [&] {
+        return DriverCacheGate::NowNs() -
+                   DriverCacheGate::last_creation_ns.load(std::memory_order_relaxed) <
+               quiet_ns;
+    };
+    if (DriverCacheGate::creations.load(std::memory_order_relaxed) ==
+        saved_driver_cache_creations) {
+        return; // no pipeline was created since the last save
+    }
+    if (still_busy()) {
+        if (at_exit) {
+            std::fprintf(stderr, "SOTC driver cache: not saved at exit (pipelines were built in "
+                                 "the last %lld s)\n",
+                         static_cast<long long>(quiet_ns / 1'000'000'000));
+        }
+        return;
+    }
+    if (!at_exit && driver_cache_save_ns != 0 &&
+        DriverCacheGate::NowNs() - driver_cache_save_ns < MinIntervalNs) {
+        return;
+    }
+    // No create call may start while the cache is read; one already in the driver ends the try
+    // (while playing the next second tries again).
+    std::unique_lock gate{DriverCacheGate::mutex, std::defer_lock};
+    if (at_exit ? !gate.try_lock_for(std::chrono::seconds{2}) : !gate.try_lock()) {
+        if (at_exit) {
+            std::fprintf(stderr, "SOTC driver cache: not saved at exit (a pipeline is being "
+                                 "built)\n");
+        }
+        return;
+    }
+    if (still_busy()) {
+        return; // one finished between the check and the gate
+    }
+    const u64 creations = DriverCacheGate::creations.load(std::memory_order_relaxed);
+    const std::vector<u8> data = ReadDriverCache();
+    gate.unlock();
+    saved_driver_cache_creations = creations;
+    driver_cache_save_ns = DriverCacheGate::NowNs();
+    WriteDriverCache(data, at_exit ? "at exit" : "pipelines quiet");
+}
+
+std::vector<u8> PipelineCache::ReadDriverCache() {
+    if (!DriverCacheEnabled() || !pipeline_cache) {
+        return {};
+    }
     size_t size = 0;
     const vk::Device device = instance.GetDevice();
     if (device.getPipelineCacheData(*pipeline_cache, &size, nullptr) != vk::Result::eSuccess ||
         size == 0 || size == saved_driver_cache_size) {
-        return;
+        return {};
     }
     std::vector<u8> data(size);
     if (device.getPipelineCacheData(*pipeline_cache, &size, data.data()) !=
         vk::Result::eSuccess) {
-        return;
+        return {};
     }
     data.resize(size);
+    return data;
+}
+
+void PipelineCache::WriteDriverCache(const std::vector<u8>& data, const char* when) {
+    if (data.empty()) {
+        return;
+    }
+    const size_t size = data.size();
     // Written next to it and renamed: a crash while writing keeps the old copy.
     const auto path = DriverCachePath();
     auto tmp = path;
@@ -593,7 +739,8 @@ void PipelineCache::SaveDriverCache() {
     }
     if (ok && !ec) {
         saved_driver_cache_size = size;
-        std::fprintf(stderr, "SOTC driver cache: %zu KB saved\n", size >> 10);
+        std::fprintf(stderr, "SOTC driver cache: %zu KB saved%s%s%s\n", size >> 10,
+                     when ? " (" : "", when ? when : "", when ? ")" : "");
     } else {
         std::filesystem::remove(tmp, ec);
     }

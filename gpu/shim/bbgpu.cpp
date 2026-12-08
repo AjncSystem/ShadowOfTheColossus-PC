@@ -68,6 +68,7 @@ namespace Libraries::GnmDriver { void RegisterLib(Core::Loader::SymbolsResolver*
 namespace Libraries::AvPlayer { void RegisterLib(Core::Loader::SymbolsResolver* sym); }
 namespace Libraries::VideoOut { void RegisterLib(Core::Loader::SymbolsResolver* sym); }
 namespace Libraries::Kernel { void RegisterEventQueue(Core::Loader::SymbolsResolver* sym); }
+namespace Vulkan { void SaveDriverCacheAtExit(); } // vk_pipeline_cache.h
 
 namespace {
 struct Symbol {
@@ -444,6 +445,10 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
         // sotc: write the pipelines still queued for the cache before leaving.
         Storage::DataBase::Instance().Close();
         std::fflush(stdout);
+        // sotc: the driver's pipeline cache, where it is not saved periodically (Intel's Windows
+        // driver, vk_pipeline_cache.cpp). Last: a fault inside the driver must not cost the save
+        // or the shader cache above.
+        Vulkan::SaveDriverCacheAtExit();
         std::_Exit(0);
     });
     g_window_thread.detach();

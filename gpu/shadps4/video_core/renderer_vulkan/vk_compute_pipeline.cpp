@@ -123,8 +123,10 @@ void ComputePipeline::CreatePipeline() {
         .stage = shader_ci,
         .layout = *pipeline_layout,
     };
-    auto [pipeline_result, pipe] =
-        instance.GetDevice().createComputePipelineUnique(cache, compute_pipeline_ci);
+    auto [pipeline_result, pipe] = [&] {
+        const DriverCacheGate::Use cache_use; // sotc: not while the driver cache is being read
+        return instance.GetDevice().createComputePipelineUnique(cache, compute_pipeline_ci);
+    }();
     if (pipeline_result != vk::Result::eSuccess && from_cache) {
         // sotc: as for graphics pipelines, a cached one the driver refuses is dropped.
         LOG_WARNING(Render_Vulkan, "Cached compute pipeline {} failed to build: {}", GetDebugString(),

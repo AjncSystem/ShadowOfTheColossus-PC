@@ -93,6 +93,10 @@ public:
     /// sotc: writes the driver's compiled pipelines to disk (sotc_vk_pipelines.bin), so the next
     /// start, also after an update of the port, does not compile them again.
     void SaveDriverCache();
+    /// sotc: the save of the quiet mode (Intel's Windows driver, SOTC_DRIVER_CACHE_PERIODIC=0):
+    /// only when pipelines were created since the last one, none for some seconds, and with
+    /// DriverCacheGate held so that no thread is inside a create call meanwhile.
+    void SaveDriverCacheQuiet(bool at_exit);
     void Sync();
 
     bool LoadComputePipeline(Serialization::Archive& ar);
@@ -221,6 +225,14 @@ private:
     DescriptorHeap desc_heap;
     vk::UniquePipelineCache pipeline_cache;
     size_t saved_driver_cache_size{};
+    /// sotc: quiet mode (SaveDriverCacheQuiet): no periodic save while pipelines are built.
+    bool driver_cache_quiet{};
+    u64 saved_driver_cache_creations{}; ///< DriverCacheGate::creations at the last quiet save
+    s64 driver_cache_save_ns{};         ///< DriverCacheGate::NowNs() of the last quiet save
+    /// Reads the driver's cache (empty: failed or the size last saved) / writes it to disk.
+    /// Both with driver_cache_save_mutex held.
+    std::vector<u8> ReadDriverCache();
+    void WriteDriverCache(const std::vector<u8>& data, const char* when);
     std::mutex driver_cache_save_mutex;
     std::jthread driver_cache_saver;
     vk::UniquePipelineLayout pipeline_layout;
@@ -279,5 +291,9 @@ private:
     std::atomic<u32> async_done_count{0};
     std::vector<std::jthread> async_workers;
 };
+
+/// sotc: called when the window is closed (the process then ends with _Exit: no destructor
+/// runs). In the quiet mode it saves the driver cache one last time (SaveDriverCacheQuiet).
+void SaveDriverCacheAtExit();
 
 } // namespace Vulkan

@@ -42,13 +42,15 @@ bool ar_is_read_only{true};
 // sotc: the test switches that change how shaders are translated, which the cache keys do not
 // see: with any of them set the cache goes to a folder of its own ("_t" and a hash of their
 // values), so switching a test on or off never reuses shaders of the other setting and needs no
-// "Clear shader cache".
+// "Clear shader cache". SOTC_NO_VIDS (vk_instance.cpp) changes the cached pipelines instead (their
+// keys and vertex layouts): kept apart so a test run does not fill the normal cache with pipelines
+// the next start preloads and never uses.
 std::string ShaderTestTag() {
     static constexpr const char* switches[] = {
         "SOTC_NAN_GUARD", "SOTC_AMD_AS_NV", "SOTC_MANUAL_INTERP", "SOTC_NO_EXPLICIT_VERTEX",
         "SOTC_NO_RTZ", "SOTC_CLIP_EMU", "SOTC_WAVE64_UNIFORM", "SOTC_WAVE64_IDENTITY",
         "SOTC_LDS_BARRIERS", "SOTC_LDS_SMALL", "SOTC_AMD64_LDS", "SHADPS4_IEEE_MINMAX", "SOTC_WQM_COPY",
-        "SOTC_QUAD_SWIZZLE"};
+        "SOTC_QUAD_SWIZZLE", "SOTC_NO_VIDS"};
     u64 hash = 1469598103934665603ULL;
     bool any = false;
     for (const char* name : switches) {

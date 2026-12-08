@@ -136,12 +136,22 @@ void NoteBarycentricGs(const Instance& instance, std::span<const u32> spv, u64 f
 }
 
 /// A pipeline whose pixel shader needs the emulation (or may: `need_known` false, a pipeline
-/// read from the cache) but that cannot get the geometry shader. Once per pixel shader, 16 lines.
+/// read from the cache) but that cannot get the geometry shader. Once per pixel shader: 16 lines
+/// for the ones that need it and 4 for the ones that may. Counted apart: the preload comes first
+/// and logs a "may" for every pipeline with a guest geometry shader, tessellation or lines,
+/// which must not use up the lines of the real ones nor hide a later "needs it" of the same
+/// shader.
 void NoteBarycentricGsMissing(u64 fs_hash, bool need_known, const std::string& why) {
     static std::mutex mutex;
-    static std::unordered_set<u64> seen;
+    static std::unordered_set<u64> seen_known;
+    static std::unordered_set<u64> seen_unknown;
     std::scoped_lock lock{mutex};
-    if (seen.size() >= 16 || !seen.insert(fs_hash).second) {
+    if (need_known) {
+        if (seen_known.size() >= 16 || !seen_known.insert(fs_hash).second) {
+            return;
+        }
+    } else if (seen_unknown.size() >= 4 || seen_known.contains(fs_hash) ||
+               !seen_unknown.insert(fs_hash).second) {
         return;
     }
     std::fprintf(stderr, "SOTC BARYCENTRIC GS missing: pixel shader %016llx %s, the pipeline has %s\n",

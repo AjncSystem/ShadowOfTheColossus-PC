@@ -8,6 +8,7 @@
 #include <sys/resource.h>
 #endif
 #include "bbport_toggles.h"
+#include "video_core/sotc_crumbs.h"
 #include "video_core/sotc_fps_cap.h"
 #include "video_core/sotc_live.h"
 #include "video_core/sotc_stats.h"
@@ -336,6 +337,8 @@ extern "C" int bbgpu_warmup_finished(void) {
 
 extern "C" void bbgpu_request_texture_flush(void) {
     SotcStats::load_flush.store(true, std::memory_order_relaxed);
+    // sotc: when the game last loaded a save or an area, for the device-lost report.
+    SotcCrumbs::last_load_ms.store(SotcCrumbs::NowMs(), std::memory_order_relaxed);
 }
 
 extern "C" uint64_t bbgpu_flip_count(void) {

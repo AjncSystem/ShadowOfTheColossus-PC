@@ -20,6 +20,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/sotc_crumbs.h"
 #include "video_core/sotc_stats.h"
 #include "video_core/texture_cache/texture_cache.h"
 
@@ -472,6 +473,15 @@ void CullQueue::QueueSubmit(vk::CommandBuffer cmdbuf, u64 signal, u64 gfx_wait, 
         {
             std::scoped_lock lk{queue_mutex};
             result = queue.submit(submit_info, {});
+            // The submit ring of the device-lost report (sotc_crumbs.h); this queue has its
+            // own ring because its writers hold queue_mutex, not Scheduler::submit_mutex.
+            if (SotcCrumbs::kOn) {
+                SotcCrumbs::cull_submits.Record(
+                    SotcCrumbs::Cull,
+                    static_cast<u64>(
+                        reinterpret_cast<uintptr_t>(static_cast<VkSemaphore>(signal_sema))),
+                    signal, 1, waits.count, static_cast<int32_t>(result));
+            }
         }
         if (result == vk::Result::eErrorDeviceLost) {
             instance.ReportDeviceFault();

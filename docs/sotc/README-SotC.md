@@ -207,6 +207,7 @@ Estas variáveis de ambiente ajudam a investigar problemas:
 | Variável | Efeito |
 |---|---|
 | `SOTC_FPS=1` | taxa de quadros a cada 5 s |
+| `SOTC_CRUMBS=0` | desliga o registro dos últimos 32 envios à GPU, o bloco "SOTC device lost" (memória de vídeo, heaps, envios) e o aviso de espera da GPU aos 1,5 s (ligados por padrão) |
 | `BB_FAULT_RING=arquivo` | grava as últimas exceções (sobrevive a quedas) |
 | `BB_STACKS_TRIGGER=arquivo` | criar o arquivo despeja as pilhas das threads |
 | `BB_READBACKS=0/1/2` | leituras da GPU; o padrão 2 é o exigido pelo jogo |

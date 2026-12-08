@@ -18,6 +18,7 @@
 #include "video_core/renderer_vulkan/vk_dlssg.h"
 #include "video_core/renderer_vulkan/vk_framegen.h"
 #include "video_core/renderer_vulkan/vk_fsrfg.h"
+#include "video_core/sotc_crumbs.h"
 #include "video_core/sotc_fps_cap.h"
 #include "video_core/sotc_stats.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -685,6 +686,10 @@ Frame* Presenter::PrepareLastFrame() {
         }
         if (result == vk::Result::eTimeout) {
             continue;
+        }
+        // sotc: the device-lost report of the other paths (SOTC_CRUMBS, sotc_crumbs.h).
+        if (SotcCrumbs::kOn && result == vk::Result::eErrorDeviceLost) {
+            instance.ReportDeviceFault();
         }
         ASSERT_MSG(result != vk::Result::eErrorDeviceLost,
                    "Device lost during waiting for a frame");
@@ -1725,6 +1730,10 @@ Frame* Presenter::GetRenderFrame(bool game_frame) {
 
     // Wait for the presentation to be finished so all frame resources are free
     while (wait() != vk::Result::eSuccess) {
+        // sotc: the device-lost report of the other paths (SOTC_CRUMBS, sotc_crumbs.h).
+        if (SotcCrumbs::kOn && result == vk::Result::eErrorDeviceLost) {
+            instance.ReportDeviceFault();
+        }
         ASSERT_MSG(result != vk::Result::eErrorDeviceLost,
                    "Device lost during waiting for a frame");
         // Retry if the waiting times out

@@ -1793,7 +1793,16 @@ void TextureCache::RegisterImage(ImageId image_id) {
     // shader or pipeline cache cold) lost it, and the game's composite into that buffer was no
     // longer captured: every other frame went out without FSR 3.1/DLSS and without the vignette
     // (double vignette flicker, PS4 Pro mode). A new image at a registered buffer is one again.
-    if (!image.usage.vo_surface) {
+    // Here that also covers SOTC_RT_STASH: UnparkImage clears `usage` and registers again.
+    // Matched by address and size only (the game's view of a buffer may differ in format from
+    // the registered one); never a depth image. The mark makes DrawReplay and F9 leave the image
+    // alone and lets the composite/hudless capture look at draws into it, nothing else.
+    // Every caller holds `mutex`, as NoteVideoOutSurface does. SOTC_VO_KEEP=0: off, as before.
+    static const bool vo_keep = [] {
+        const char* v = std::getenv("SOTC_VO_KEEP");
+        return !v || v[0] != '0';
+    }();
+    if (vo_keep && !image.usage.vo_surface && !image.info.props.is_depth) {
         for (const auto& vo : video_out_surfaces) {
             if (vo.address == image.info.guest_address && vo.width == image.info.size.width &&
                 vo.height == image.info.size.height) {

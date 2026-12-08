@@ -28,6 +28,7 @@
 #include "video_core/renderer_vulkan/sotc_gpu_times.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/sotc_fps_cap.h"
+#include "video_core/sotc_crumbs.h"
 #include "video_core/sotc_event.h"
 #include "video_core/sotc_stats.h"
 #include "video_core/sotc_ui_lang.h"
@@ -385,12 +386,34 @@ void VideoOutDriver::Flip(const Request& req) {
         worst_ms = std::max(worst_ms, gap_ms);
         slow += gap_ms > 50.0;
         const double seconds = std::chrono::duration<double>(now - minute_start).count();
+        // sotc: once, the memory settings this session resolved, in the user's log (what the
+        // PERF lines are read against). The arena values resolve on first use, so the line
+        // waits for them, at most 30 s of flips ("?": not resolved by then).
+        static const Clock::time_point first_flip = now;
+        static bool config_logged = false;
+        if (!config_logged && (SotcCrumbs::ConfigResolved() ||
+                               now - first_flip >= std::chrono::seconds{30})) {
+            config_logged = true;
+            SotcCrumbs::PrintConfig(SotcStats::vram_budget.load(std::memory_order_relaxed));
+        }
         if (seconds >= 60.0) {
+            // sotc: after the text that was there (unchanged), the memory gauges of the
+            // "SOTC VRAM" line in MiB with short keys, the same in both languages: bud = budget,
+            // vma = VMA blocks/held in them, ar = buffer arenas, img = images MiB/count. Memory
+            // growth then shows in every user's log, not only with SOTC_FPS.
             SotcEvent::Log("PERF",
-                           SotcUi::T("Último minuto: %.1f FPS médio, %u quadros acima de 50 ms, pior %.0f ms, memória de vídeo %llu MB",
-                                     "Last minute: %.1f FPS average, %u frames over 50 ms, worst %.0f ms, video memory %llu MB"),
+                           SotcUi::T("Último minuto: %.1f FPS médio, %u quadros acima de 50 ms, pior %.0f ms, memória de vídeo %llu MB"
+                                     " | bud %llu vma %llu/%llu ar %llu img %llu/%llu",
+                                     "Last minute: %.1f FPS average, %u frames over 50 ms, worst %.0f ms, video memory %llu MB"
+                                     " | bud %llu vma %llu/%llu ar %llu img %llu/%llu"),
                            minute_flips / seconds, slow, worst_ms,
-                           static_cast<unsigned long long>(SotcStats::vram_used.load(std::memory_order_relaxed) >> 20));
+                           static_cast<unsigned long long>(SotcStats::vram_used.load(std::memory_order_relaxed) >> 20),
+                           static_cast<unsigned long long>(SotcStats::vram_budget.load(std::memory_order_relaxed) >> 20),
+                           static_cast<unsigned long long>(SotcStats::vma_block_bytes.load(std::memory_order_relaxed) >> 20),
+                           static_cast<unsigned long long>(SotcStats::vma_allocation_bytes.load(std::memory_order_relaxed) >> 20),
+                           static_cast<unsigned long long>(SotcStats::arena_bytes.load(std::memory_order_relaxed) >> 20),
+                           static_cast<unsigned long long>(SotcStats::image_bytes.load(std::memory_order_relaxed) >> 20),
+                           static_cast<unsigned long long>(SotcStats::image_count.load(std::memory_order_relaxed)));
             const u64 skipped_cpu = SotcStats::rb_hot_cpu_skipped.exchange(0, std::memory_order_relaxed);
             const u64 skipped_late = SotcStats::rb_hot_late_skipped.exchange(0, std::memory_order_relaxed);
             if (skipped_cpu || skipped_late) {

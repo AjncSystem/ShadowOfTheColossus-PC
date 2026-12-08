@@ -22,6 +22,7 @@
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/memory_tracker.h"
+#include "video_core/sotc_crumbs.h"
 #include "video_core/sotc_stats.h"
 #include "video_core/buffer_cache/bpe_heap_guard.h"
 #include <optional>
@@ -2875,6 +2876,7 @@ std::pair<vk::DeviceMemory, u64> BufferCache::AllocateArenaBlocks(u64 blocks) {
     const auto grow = [&](u32 memory_type, bool exact = false)
         -> std::optional<std::pair<vk::DeviceMemory, u64>> {
         // exact: only the asked size, for a nearly full card that has no 64 MiB left (#137).
+        SotcCrumbs::cfg_arena_chunk.store(ARENA_CHUNK_SIZE, std::memory_order_relaxed); // start line
         const u64 chunk_blocks = exact ? blocks : std::max<u64>(ARENA_CHUNK_SIZE >> block_shift, blocks);
         const vk::MemoryAllocateInfo alloc_info = {
             .allocationSize = chunk_blocks << block_shift,
@@ -3173,6 +3175,7 @@ bool BufferCache::MaybeEvictCold(std::chrono::steady_clock::time_point now) {
         const char* v = std::getenv("SOTC_ARENA_EVICT_MB");
         return (v ? std::strtoull(v, nullptr, 10) : 1536ull) << 20;
     }();
+    SotcCrumbs::cfg_arena_evict.store(limit, std::memory_order_relaxed); // start line
     static const u64 step = [] {
         const char* v = std::getenv("SOTC_ARENA_EVICT_STEP_MB");
         return std::max<u64>(v ? std::strtoull(v, nullptr, 10) : 64ull, 1) << 20;
@@ -3498,6 +3501,41 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
     std::scoped_lock lk{Vulkan::Scheduler::submit_mutex};
     const auto bind_start = std::chrono::steady_clock::now();
     auto submit_result = instance.GetGraphicsQueue().bindSparse(sparse_info);
+    // sotc: the bind goes into the submit ring of the device-lost report (sotc_crumbs.h;
+    // submit_mutex is held), and a bind that failed goes into the user's log: only a lost device
+    // stopped here, without a word about memory, and any other failure (out of device memory)
+    // went on unseen with the ranges unbound. Logging only; the first 16 failures and then every
+    // 256th, a failing bind can repeat on every submit.
+    if (SotcCrumbs::kOn || submit_result != vk::Result::eSuccess) {
+        size_t num_ranges = 0;
+        for (const auto& binds : pending_binds) {
+            num_ranges += binds.binds.size();
+        }
+        if (SotcCrumbs::kOn) {
+            SotcCrumbs::submits.Record(SotcCrumbs::Sparse,
+                                       static_cast<u64>(reinterpret_cast<uintptr_t>(
+                                           static_cast<VkSemaphore>(signal_sema))),
+                                       signal_tick, static_cast<u32>(pending_binds.size()),
+                                       static_cast<u32>(num_ranges),
+                                       static_cast<int32_t>(submit_result));
+        }
+        static u64 failures = 0;
+        if (submit_result != vk::Result::eSuccess && (failures++ < 16 || failures % 256 == 0)) {
+            std::fprintf(stderr,
+                         "SOTC sparse bind failed (%llu): %s, tick %llu, %zu ranges in %zu "
+                         "arenas; arenas %llu MiB, VRAM %llu/%llu MiB\n",
+                         static_cast<unsigned long long>(failures),
+                         vk::to_string(submit_result).c_str(),
+                         static_cast<unsigned long long>(signal_tick), num_ranges,
+                         pending_binds.size(),
+                         static_cast<unsigned long long>(SotcStats::arena_bytes.load() >> 20),
+                         static_cast<unsigned long long>(SotcStats::vram_used.load() >> 20),
+                         static_cast<unsigned long long>(SotcStats::vram_budget.load() >> 20));
+        }
+        if (SotcCrumbs::kOn && submit_result == vk::Result::eErrorDeviceLost) {
+            instance.ReportDeviceFault();
+        }
+    }
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
     // sotc: a bind of many ranges (an arena migration rebinds all of them) can take long.
     if (const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(

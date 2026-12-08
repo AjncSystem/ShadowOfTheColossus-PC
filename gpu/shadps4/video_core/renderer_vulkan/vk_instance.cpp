@@ -263,9 +263,9 @@ std::string Instance::GetDriverVersionName() {
 // sotc: what the user's log needs to explain a device lost without another run: video memory
 // (the gauges behind the "SOTC VRAM" line of videoout/driver.cpp, refreshed by the texture cache
 // collector at most 20 ms before), how long ago the game loaded an area, the last queue submits
-// (sotc_crumbs.h) and what the driver reports per heap now. The heap query comes last: it calls
-// the driver, and the lines before it must be in the log whatever a lost device does with it.
-static void SotcDeviceLostCrumbs(const Instance& instance) {
+// (sotc_crumbs.h). Nothing here calls the driver: what the driver reports per heap is
+// SotcDeviceLostHeaps, after the device fault report.
+static void SotcDeviceLostCrumbs() {
     const auto mib = [](u64 bytes) { return static_cast<unsigned long long>(bytes >> 20); };
     const auto get = [](const std::atomic<uint64_t>& v) {
         return static_cast<u64>(v.load(std::memory_order_relaxed));
@@ -297,6 +297,15 @@ static void SotcDeviceLostCrumbs(const Instance& instance) {
         SotcCrumbs::cull_submits.Dump("cull queue");
     }
     std::fflush(stderr);
+}
+
+// sotc: what the driver reports per heap now. It must run after the "Vulkan device lost" line and
+// the VK_EXT_device_fault report, on every return path of ReportDeviceFault: the query calls the
+// driver (VMA refreshes its budgets with vkGetPhysicalDeviceMemoryProperties2), and a stall or a
+// fault in it on a lost device must not keep that report out of the log.
+static void SotcDeviceLostHeaps(const Instance& instance) {
+    const auto mib = [](u64 bytes) { return static_cast<unsigned long long>(bytes >> 20); };
+    std::fflush(nullptr); // everything before it is written, whatever the query does
     if (const VmaAllocator allocator = instance.GetAllocator()) {
         VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
         vmaGetHeapBudgets(allocator, budgets);
@@ -324,14 +333,19 @@ void Instance::ReportDeviceFault() const {
     // the same thread) wait for it, at most 5 s, so its lines are not cut short, and add nothing.
     // SOTC_CRUMBS=0: as before (no guard, no block).
     static std::atomic<int> report_state{0}; // 0: none, 1: reporting, 2: done
+    // sotc: the heap lines are printed here, when the first reporter leaves by any return below
+    // (after the device fault report, see SotcDeviceLostHeaps), and before the waiting threads
+    // are let go.
     struct ReportDone {
         bool armed;
+        const Instance* instance;
         ~ReportDone() {
             if (armed) {
+                SotcDeviceLostHeaps(*instance);
                 report_state.store(2, std::memory_order_release);
             }
         }
-    } report_done{SotcCrumbs::kOn};
+    } report_done{SotcCrumbs::kOn, this};
     if (SotcCrumbs::kOn) {
         int expected = 0;
         if (!report_state.compare_exchange_strong(expected, 1)) {
@@ -341,7 +355,7 @@ void Instance::ReportDeviceFault() const {
             }
             return;
         }
-        SotcDeviceLostCrumbs(*this);
+        SotcDeviceLostCrumbs();
     }
     LOG_CRITICAL(Render_Vulkan, "Vulkan device lost");
     if (!device_fault) {

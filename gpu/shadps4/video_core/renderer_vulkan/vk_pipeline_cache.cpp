@@ -723,12 +723,11 @@ void PipelineCache::SaveDriverCacheQuiet(bool at_exit) {
         saved_driver_cache_creations) {
         return; // no pipeline was created since the last save
     }
-    if (still_busy()) {
-        if (at_exit) {
-            std::fprintf(stderr, "SOTC driver cache: not saved at exit (pipelines were built in "
-                                 "the last %lld s)\n",
-                         static_cast<long long>(quiet_ns / 1'000'000'000));
-        }
+    // sotc: the quiet time is asked only while playing. At exit the exclusive gate below (2 s) is
+    // what keeps every create call out of the read, and this is the last save there is (the
+    // process leaves with _Exit, no destructor): skipping it for a pipeline built in the last
+    // seconds lost the session's cache, all of it with the idle save off.
+    if (!at_exit && still_busy()) {
         return;
     }
     if (!at_exit && driver_cache_save_ns != 0 &&
@@ -753,8 +752,8 @@ void PipelineCache::SaveDriverCacheQuiet(bool at_exit) {
         }
         return;
     }
-    if (still_busy()) {
-        return; // one finished between the check and the gate
+    if (!at_exit && still_busy()) {
+        return; // one finished between the check and the gate (sotc: at exit the gate is enough)
     }
     const u64 creations = DriverCacheGate::creations.load(std::memory_order_relaxed);
     // Every pipeline creation (command processor included) waits while the gate is held: the

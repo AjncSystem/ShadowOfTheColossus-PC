@@ -94,8 +94,9 @@ public:
     /// start, also after an update of the port, does not compile them again.
     void SaveDriverCache();
     /// sotc: the save of the quiet mode (Intel's Windows driver, SOTC_DRIVER_CACHE_PERIODIC=0):
-    /// only when pipelines were created since the last one, none for some seconds, and with
-    /// DriverCacheGate held so that no thread is inside a create call meanwhile.
+    /// only when pipelines were created since the last one, none for some seconds (while
+    /// playing; not asked at exit, the last save there is), and with DriverCacheGate held so
+    /// that no thread is inside a create call meanwhile.
     void SaveDriverCacheQuiet(bool at_exit);
     void Sync();
 

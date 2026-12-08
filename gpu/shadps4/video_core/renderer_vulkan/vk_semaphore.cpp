@@ -4,6 +4,7 @@
 #include <limits>
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
+#include "video_core/sotc_crumbs.h"
 #include "video_core/sotc_stats.h"
 #include <atomic>
 #include <chrono>
@@ -236,20 +237,54 @@ void Semaphore::Wait(u64 tick) {
         .pValues = &tick,
     };
 
+    // sotc: a first report at 1.5 s (SOTC_CRUMBS, default on): the hang before a device lost
+    // often ends before 5 s, and the log then had nothing. It names the first tick the GPU has
+    // not signalled and that tick's submit (sotc_crumbs.h). The wait is split 1.5 s + 3.5 s, so
+    // the 5 s reports after it come when they did, with the text they had.
+    const bool early = SotcCrumbs::kOn;
     for (u32 waited = 0;; ++waited) {
         // sotc: report a wait longer than 5 s (hang diagnosis), then keep waiting.
-        const vk::Result result =
-            instance.GetDevice().waitSemaphores(&wait_info, 5'000'000'000ULL);
+        const u64 timeout_ns = !early || waited > 1 ? 5'000'000'000ULL
+                               : waited == 0        ? 1'500'000'000ULL
+                                                    : 3'500'000'000ULL;
+        const vk::Result result = instance.GetDevice().waitSemaphores(&wait_info, timeout_ns);
         if (result == vk::Result::eSuccess) {
             break;
         }
         if (result == vk::Result::eTimeout) {
             const auto [counter_result, counter] =
                 instance.GetDevice().getSemaphoreCounterValue(*semaphore);
+            if (early && waited == 0) {
+                const u64 first = counter + 1;
+                std::fprintf(stderr,
+                             "SOTC GPU wait: tick %llu not reached after 1.5s on %s; semaphore "
+                             "%#llx at %llu, current tick %llu, now %llu ms; first tick not "
+                             "signalled %llu: ",
+                             static_cast<unsigned long long>(tick),
+                             Common::GetCurrentThreadName().c_str(),
+                             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(
+                                 static_cast<VkSemaphore>(*semaphore))),
+                             static_cast<unsigned long long>(counter),
+                             static_cast<unsigned long long>(CurrentTick()),
+                             static_cast<unsigned long long>(SotcCrumbs::NowMs()),
+                             static_cast<unsigned long long>(first));
+                if (const auto* entry = SotcCrumbs::Find(
+                        static_cast<u64>(
+                            reinterpret_cast<uintptr_t>(static_cast<VkSemaphore>(*semaphore))),
+                        first)) {
+                    SotcCrumbs::Ring::Print(*entry, "submitted as ");
+                } else {
+                    std::fprintf(stderr, "not among the last %u submits (not on the queue yet, "
+                                         "or older)\n",
+                                 SotcCrumbs::Ring::Size);
+                }
+                continue;
+            }
             std::fprintf(stderr,
                          "SOTC GPU wait: tick %llu not reached after %us; semaphore at %llu, "
                          "current tick %llu\n",
-                         static_cast<unsigned long long>(tick), (waited + 1) * 5,
+                         static_cast<unsigned long long>(tick),
+                         early ? waited * 5 : (waited + 1) * 5,
                          static_cast<unsigned long long>(counter),
                          static_cast<unsigned long long>(CurrentTick()));
             continue;

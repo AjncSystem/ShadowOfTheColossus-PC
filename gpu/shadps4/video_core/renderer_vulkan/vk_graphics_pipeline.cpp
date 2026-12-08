@@ -65,7 +65,11 @@ GraphicsPipeline::GraphicsPipeline(
     pipeline_layout = std::move(layout);
     SetObjectName(device, *pipeline_layout, "Graphics PipelineLayout {}", debug_str);
 
-    if (!preloading) {
+    // sotc: not on a pipeline worker either: the vertex buffer sharps are read from the user
+    // data registers and guest tables of the draw, which belong to later draws by then. The
+    // command processor filled sdata with them when it queued the job
+    // (PipelineCache::QueueAsyncPipeline).
+    if (!preloading && !async_build) {
         VertexInputs<AmdGpu::Buffer> guest_buffers;
         if (!instance.IsVertexInputDynamicState()) {
             const auto& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
@@ -497,11 +501,24 @@ void GraphicsPipeline::GetVertexInputs(
     VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
     VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
     VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const {
+    BuildVertexInputs(instance, fetch_shader, stages[u32(Shader::SwStage::Vertex)], attributes,
+                      bindings, divisors, guest_buffers, step_rate_0, step_rate_1);
+}
+
+// sotc: the body of GetVertexInputs, unchanged, as a static function: the pipeline cache calls
+// it for a pipeline that does not exist yet (see the declaration).
+template <typename Attribute, typename Binding>
+void GraphicsPipeline::BuildVertexInputs(
+    const Instance& instance, const Shader::Gcn::FetchShaderData& fetch_shader,
+    const Shader::Info* vs_stage, VertexInputs<Attribute>& attributes,
+    VertexInputs<Binding>& bindings,
+    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
+    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) {
     using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
     if (fetch_shader.Empty() || fetch_shader.attributes.empty()) {
         return;
     }
-    const auto& vs_info = GetStage(Shader::SwStage::Vertex);
+    const auto& vs_info = *vs_stage;
     for (u32 semantic = 0; semantic < fetch_shader.attributes.size(); ++semantic) {
         const auto& attrib = fetch_shader.attributes[semantic];
         const auto step_rate = attrib.GetStepRate();
@@ -558,6 +575,13 @@ template void GraphicsPipeline::GetVertexInputs(
     VertexInputs<vk::VertexInputBindingDescription2EXT>& bindings,
     VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
     VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
+// sotc: the one the pipeline cache calls from its own translation unit.
+template void GraphicsPipeline::BuildVertexInputs(
+    const Instance& instance, const Shader::Gcn::FetchShaderData& fetch_shader,
+    const Shader::Info* vs_stage, VertexInputs<vk::VertexInputAttributeDescription>& attributes,
+    VertexInputs<vk::VertexInputBindingDescription>& bindings,
+    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
+    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1);
 
 void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;

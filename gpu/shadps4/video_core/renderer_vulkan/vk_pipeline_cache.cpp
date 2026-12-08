@@ -344,6 +344,18 @@ static bool AsyncComputeEnabled() {
     return enabled;
 }
 
+// sotc: SOTC_ASYNC_NO_VIDS=0: without VK_EXT_vertex_input_dynamic_state (older AMD drivers)
+// every graphics pipeline is built on the command processor, as before. The vertex inputs are
+// part of the pipeline there and are read from the draw's vertex buffer sharps, so no pipeline
+// was eligible for the workers: 882 builds of 30-350 ms in 12 minutes in a user's log (RX 570).
+static bool AsyncNoVidsEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("SOTC_ASYNC_NO_VIDS");
+        return !v || v[0] != '0';
+    }();
+    return enabled;
+}
+
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              AmdGpu::Liverpool* liverpool_, u32 sparse_page_shift)
     : instance{instance_}, scheduler{scheduler_}, liverpool{liverpool_},
@@ -549,6 +561,12 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         for (unsigned i = 0; i < count; ++i) {
             async_workers.emplace_back([this](std::stop_token token) { AsyncPipelineWorker(token); });
         }
+        if (!instance.IsVertexInputDynamicState()) {
+            std::fprintf(stderr,
+                         "GPU: no dynamic vertex input: graphics pipelines on the workers %s "
+                         "(SOTC_ASYNC_NO_VIDS)\n",
+                         AsyncNoVidsEnabled() ? "on" : "off");
+        }
     }
 }
 
@@ -642,7 +660,11 @@ bool PipelineCache::AsyncPipelineEligible() const {
     // Off the command processor the guest registers belong to later draws: only pipelines whose
     // construction reads nothing from them. Vertex inputs are dynamic state (otherwise they are
     // read from the vertex buffer sharps), and no image needs its sharp for its binding count.
-    if (!instance.IsVertexInputDynamicState() || EmulatorSettings.IsShaderCollect()) {
+    // sotc: without the extension the command processor captures the vertex inputs when it
+    // queues the job (QueueAsyncPipeline), so the worker still reads nothing: see
+    // AsyncNoVidsEnabled.
+    if ((!instance.IsVertexInputDynamicState() && !AsyncNoVidsEnabled()) ||
+        EmulatorSettings.IsShaderCollect()) {
         return false;
     }
     for (const auto* info : infos) {
@@ -679,6 +701,23 @@ void PipelineCache::QueueAsyncPipeline(u64 hash,
     if (preloaded) {
         job->preloaded = true;
         job->sdata = *preloaded; // the cached vertex layout the pipeline is built from
+    } else if (!instance.IsVertexInputDynamicState()) {
+        // sotc: the vertex inputs a build on the command processor would read right now, from
+        // this draw's user data and vertex buffer tables (the constructor does not read them
+        // for an async build). What they hold is all in the key: the formats in
+        // vertex_buffer_formats, the attribute count, input rates and divisors in the vertex
+        // stage's permutation (fetch shader, VsAttribSpecialization); the offset is always 0 and
+        // the stride is dynamic state. So every later draw with this key wants this pipeline.
+        VertexInputs<AmdGpu::Buffer> guest_buffers;
+        const auto& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
+        if (fetch_shader && infos[u32(Shader::SwStage::Vertex)]) {
+            GraphicsPipeline::BuildVertexInputs(instance, *fetch_shader,
+                                                infos[u32(Shader::SwStage::Vertex)],
+                                                job->sdata.vertex_attributes,
+                                                job->sdata.vertex_bindings, job->sdata.divisors,
+                                                guest_buffers, vs_info.step_rate_0,
+                                                vs_info.step_rate_1);
+        }
     }
     job->infos = infos;
     job->runtime_infos = runtime_infos;

@@ -52,6 +52,20 @@ static bool DriverCacheEnabled() {
 // only saved when the window is closed), another number changes the seconds.
 static constexpr s64 DriverCacheDefaultQuietSeconds = 10;
 static std::filesystem::path DriverCacheSavingMarkerPath();
+
+/// sotc: the reads while playing that did not return, in a row: the marker file holds one byte
+/// per attempt and is removed by a read that returns. An empty marker (written before the count
+/// existed) is one.
+static u64 DriverCacheUnfinishedReads() {
+    std::error_code ec;
+    const auto path = DriverCacheSavingMarkerPath();
+    if (!std::filesystem::exists(path, ec) || ec) {
+        return 0;
+    }
+    const auto size = std::filesystem::file_size(path, ec);
+    return ec ? 1 : std::max<u64>(size, 1);
+}
+
 static s64 DriverCacheIdleSaveSeconds() {
     static const s64 seconds = [] {
         const char* v = std::getenv("SOTC_DRIVER_CACHE_IDLE_SAVE");
@@ -61,17 +75,28 @@ static s64 DriverCacheIdleSaveSeconds() {
         // sotc: that the crash came from reading the cache while pipelines were being created is
         // not proven (the community build with a lock still crashed). SaveDriverCacheQuiet leaves
         // a marker file around its read while playing: one that is still there means the process
-        // died inside it, and this install then saves only when the window is closed, instead
-        // of crashing 10 s after the preload at every start. Setting the variable tries again
-        // (a read that returns removes the marker).
-        std::error_code ec;
-        if (std::filesystem::exists(DriverCacheSavingMarkerPath(), ec)) {
+        // ended inside it. Two in a row are taken for the driver, and this install then saves
+        // only when the window is closed, instead of crashing 10 s after the preload at every
+        // start. Setting the variable tries again (a read that returns removes the marker).
+        // sotc: one alone must not do that: the process also ends inside the read when it is
+        // killed (launcher stop, Task Manager), when another thread crashes, or when the window
+        // is closed during a read of more than 2 s, and nothing but the idle save itself removes
+        // the marker (it would stay off for good).
+        const u64 unfinished = DriverCacheUnfinishedReads();
+        if (unfinished >= 2) {
             std::fprintf(stderr,
-                         "SOTC driver cache: the last save while playing did not finish "
-                         "(sotc_vk_pipelines.saving is still there): saving only when the window "
-                         "is closed. SOTC_DRIVER_CACHE_IDLE_SAVE=%lld tries it again\n",
+                         "SOTC driver cache: the last %llu saves while playing did not finish "
+                         "(sotc_vk_pipelines.saving): saving only when the window is closed. "
+                         "SOTC_DRIVER_CACHE_IDLE_SAVE=%lld tries it again\n",
+                         static_cast<unsigned long long>(unfinished),
                          static_cast<long long>(DriverCacheDefaultQuietSeconds));
             return s64{0};
+        }
+        if (unfinished == 1) {
+            std::fprintf(stderr,
+                         "SOTC driver cache: the last save while playing did not finish "
+                         "(sotc_vk_pipelines.saving): trying once more, a second one in a row "
+                         "turns the save while playing off\n");
         }
         return DriverCacheDefaultQuietSeconds;
     }();
@@ -94,8 +119,8 @@ static std::filesystem::path DriverCachePath() {
     return dir / "sotc_vk_pipelines.bin";
 }
 
-/// sotc: exists while SaveDriverCacheQuiet reads the driver's cache during play (see
-/// DriverCacheIdleSaveSeconds).
+/// sotc: exists while SaveDriverCacheQuiet reads the driver's cache during play, one byte per
+/// read in a row that did not return (see DriverCacheIdleSaveSeconds).
 static std::filesystem::path DriverCacheSavingMarkerPath() {
     auto path = DriverCachePath();
     path.replace_extension(".saving");
@@ -675,7 +700,7 @@ void PipelineCache::SaveDriverCacheQuiet(bool at_exit) {
     if (at_exit) {
         // The window thread must not hang on a save the saver thread is in, but it gives it two
         // seconds: leaving in the middle of its read would keep the marker file, which the next
-        // start takes for a crash inside the driver.
+        // start counts as one read that did not finish (DriverCacheIdleSaveSeconds).
         for (int tries = 0; !lk.try_lock(); ++tries) {
             if (tries == 200) {
                 return;
@@ -738,7 +763,17 @@ void PipelineCache::SaveDriverCacheQuiet(bool at_exit) {
     // The marker of DriverCacheIdleSaveSeconds. Not at exit: a fault there costs nothing.
     const auto marker = at_exit ? std::filesystem::path{} : DriverCacheSavingMarkerPath();
     if (!at_exit) {
-        if (std::FILE* f = Common::FS::OpenCFile(marker, Common::FS::FileAccessMode::Create)) {
+        // sotc: one byte more per attempt, never truncated: the marker's size is the count of
+        // reads in a row that did not return (the remove below resets it), and only two of them
+        // turn the idle save off. An empty marker from before the count stands for one.
+        std::error_code ec;
+        const bool legacy_empty = std::filesystem::exists(marker, ec) &&
+                                  std::filesystem::file_size(marker, ec) == 0 && !ec;
+        if (std::FILE* f = Common::FS::OpenCFile(marker, Common::FS::FileAccessMode::Append)) {
+            if (legacy_empty) {
+                std::fputc('x', f);
+            }
+            std::fputc('x', f);
             std::fclose(f);
         }
     }

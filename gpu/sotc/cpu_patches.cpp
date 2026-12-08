@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bitset>
@@ -13,6 +14,8 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <Zydis/Zydis.h>
@@ -36,7 +39,9 @@
 #include <machine/npx.h>
 #endif
 #include <pthread.h>
+#include <sys/mman.h>
 #include <sys/ucontext.h>
+#include <unistd.h>
 #endif
 
 using namespace Xbyak::util;
@@ -609,13 +614,17 @@ struct PatchModule {
     /// Code generator for writing trampoline patches.
     Xbyak::CodeGenerator trampoline_gen;
 
+    /// sotc: end of the trampoline area.
+    const u8* trampoline_end;
+
     /// Prevents repeated generation attempts after the fixed trampoline area is exhausted.
     bool trampoline_exhausted{};
 
     PatchModule(u8* module_ptr, const u64 module_size, u8* trampoline_ptr,
                 const u64 trampoline_size)
         : start(module_ptr), end(module_ptr + module_size), patch_gen(module_size, module_ptr),
-          trampoline_gen(trampoline_size, trampoline_ptr) {}
+          trampoline_gen(trampoline_size, trampoline_ptr),
+          trampoline_end(trampoline_ptr + trampoline_size) {}
 };
 static std::map<u64, PatchModule> modules;
 
@@ -801,16 +810,42 @@ static void IncrementRip(void* ctx, u64 length) {
 #endif
 }
 
+#if defined(_WIN32) || defined(__linux__)
+/// sotc: general purpose register `index` (x86 encoding order, rax..r15) of a faulting context.
 #if defined(_WIN32)
+static u64 GetGuestGpr(void* ctx, int index) {
+    return (&static_cast<EXCEPTION_POINTERS*>(ctx)->ContextRecord->Rax)[index];
+}
+static void SetGuestGpr(void* ctx, int index, u64 value) {
+    (&static_cast<EXCEPTION_POINTERS*>(ctx)->ContextRecord->Rax)[index] = value;
+}
+static void SetGuestCarryZero(void* ctx, bool carry, bool zero) {
+    auto* context = static_cast<EXCEPTION_POINTERS*>(ctx)->ContextRecord;
+    context->EFlags = (context->EFlags & ~DWORD{0x41}) | (carry ? 0x1 : 0) | (zero ? 0x40 : 0);
+}
+#else
+static constexpr int LinuxGregs[16] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP,
+                                       REG_RSI, REG_RDI, REG_R8,  REG_R9,  REG_R10, REG_R11,
+                                       REG_R12, REG_R13, REG_R14, REG_R15};
+static u64 GetGuestGpr(void* ctx, int index) {
+    return static_cast<u64>(static_cast<ucontext_t*>(ctx)->uc_mcontext.gregs[LinuxGregs[index]]);
+}
+static void SetGuestGpr(void* ctx, int index, u64 value) {
+    static_cast<ucontext_t*>(ctx)->uc_mcontext.gregs[LinuxGregs[index]] =
+        static_cast<greg_t>(value);
+}
+static void SetGuestCarryZero(void* ctx, bool carry, bool zero) {
+    auto& flags = static_cast<ucontext_t*>(ctx)->uc_mcontext.gregs[REG_EFL];
+    flags = (flags & ~greg_t{0x41}) | (carry ? 0x1 : 0) | (zero ? 0x40 : 0);
+}
+#endif
+
 /// sotc: a MOVBE the patchers could not rewrite (a short form whose following instructions
 /// cannot move), on a CPU without MOVBE: done here from the exception.
 static bool TryEmulateMovbe(void* ctx, void* code_address,
                             const ZydisDecodedInstruction& instruction,
                             const ZydisDecodedOperand* operands) {
-    auto* context = static_cast<EXCEPTION_POINTERS*>(ctx)->ContextRecord;
-    const auto gpr = [context](ZydisRegister reg) -> DWORD64& {
-        return (&context->Rax)[GprIndex(reg)];
-    };
+    const auto gpr = [ctx](ZydisRegister reg) { return GetGuestGpr(ctx, GprIndex(reg)); };
     const bool load = operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER;
     const auto& mem = operands[load ? 1 : 0].mem;
     const auto& reg = operands[load ? 0 : 1];
@@ -825,7 +860,7 @@ static bool TryEmulateMovbe(void* ctx, void* code_address,
     }
     address += mem.disp.has_displacement ? mem.disp.value : 0;
     auto* memory = reinterpret_cast<void*>(address);
-    DWORD64& value = gpr(reg.reg.value);
+    u64 value = gpr(reg.reg.value);
     switch (reg.size) {
     case 16: {
         u16 data;
@@ -861,6 +896,9 @@ static bool TryEmulateMovbe(void* ctx, void* code_address,
         break;
     }
     }
+    if (load) {
+        SetGuestGpr(ctx, GprIndex(reg.reg.value), value);
+    }
     IncrementRip(ctx, instruction.length);
     return true;
 }
@@ -876,10 +914,7 @@ static bool EmulateBmiTrapSite(void* ctx, void* code_address) {
     if (site.instruction.mnemonic == ZYDIS_MNEMONIC_MOVBE) {
         return TryEmulateMovbe(ctx, code_address, site.instruction, operands);
     }
-    auto* context = static_cast<EXCEPTION_POINTERS*>(ctx)->ContextRecord;
-    const auto gpr = [context](ZydisRegister reg) -> DWORD64& {
-        return (&context->Rax)[GprIndex(reg)];
-    };
+    const auto gpr = [ctx](ZydisRegister reg) { return GetGuestGpr(ctx, GprIndex(reg)); };
     const u32 bits = operands[0].size;
     const u64 mask = bits == 64 ? ~u64{0} : (u64{1} << bits) - 1;
     u64 source = 0;
@@ -903,10 +938,10 @@ static bool EmulateBmiTrapSite(void* ctx, void* code_address) {
                      ? static_cast<u64>(__builtin_ctzll(source))
                      : static_cast<u64>(__builtin_clzll(source)) - (64 - bits);
     }
-    DWORD64& dst = gpr(operands[0].reg.value);
-    dst = bits == 16 ? (dst & ~u64{0xFFFF}) | result : result;
-    context->EFlags = (context->EFlags & ~DWORD{0x41}) | (source == 0 ? 0x1 : 0) |
-                      (result == 0 ? 0x40 : 0); // CF, ZF
+    const u64 old = gpr(operands[0].reg.value);
+    SetGuestGpr(ctx, GprIndex(operands[0].reg.value),
+                bits == 16 ? (old & ~u64{0xFFFF}) | result : result);
+    SetGuestCarryZero(ctx, source == 0, result == 0);
     IncrementRip(ctx, site.instruction.length);
     return true;
 }
@@ -1040,6 +1075,27 @@ static bool TryExecuteIllegalInstruction(void* ctx, void* code_address) {
     UNREACHABLE();
 }
 
+#if defined(__linux__)
+/// sotc: true when TryPatch would change the instruction at code.
+static bool IsPatchable(u8* code, const PatchModule* module) {
+    ZydisDecodedInstruction instruction;
+    ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(Common::Decoder::Instance()->decodeInstruction(instruction, operands, code,
+                                                                     module->end - code))) {
+        return false;
+    }
+    const auto patches = Patches.find(instruction.mnemonic);
+    if (patches == Patches.end()) {
+        return false;
+    }
+    return std::ranges::any_of(patches->second, [&](const PatchInfo& patch) {
+        return patch.filter(operands) &&
+               (!patch.trampoline ||
+                (instruction.length >= NearJumpSize && !module->trampoline_exhausted));
+    });
+}
+#endif
+
 static bool TryPatchJit(void* code_address) {
     auto* code = static_cast<u8*>(code_address);
     auto* module = GetModule(code);
@@ -1063,6 +1119,29 @@ static bool TryPatchJit(void* code_address) {
         VirtualProtect(code, 16, old_protect, &old_protect);
         FlushInstructionCache(GetCurrentProcess(), code, 16);
     }
+    return patched;
+#elif defined(__linux__)
+    // sotc: as on Windows, code and trampolines are read-only by now. Pages are opened only
+    // for an instruction that is going to be replaced by a jump or rewritten in place.
+    if (code >= module->end || !IsPatchable(code, module)) {
+        return false;
+    }
+    const auto page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
+    const auto protect = [page](const u8* at, size_t size, int mode) {
+        const auto begin = reinterpret_cast<uintptr_t>(at) & ~(page - 1);
+        const auto end = (reinterpret_cast<uintptr_t>(at) + size + page - 1) & ~(page - 1);
+        return mprotect(reinterpret_cast<void*>(begin), end - begin, mode) == 0;
+    };
+    // The whole unused rest of the trampoline area: a trampoline may cross a page boundary.
+    const u8* trampoline = module->trampoline_gen.getCurr();
+    const size_t room = static_cast<size_t>(module->trampoline_end - trampoline);
+    constexpr int writable = PROT_READ | PROT_WRITE | PROT_EXEC;
+    if (!protect(code, 16, writable) || !protect(trampoline, room, writable)) {
+        return false;
+    }
+    const bool patched = TryPatch(code, module).first;
+    protect(code, 16, PROT_READ | PROT_EXEC);
+    protect(trampoline, room, PROT_READ | PROT_EXEC);
     return patched;
 #else
     return TryPatch(code, module).first;
@@ -1109,7 +1188,9 @@ bool IsStaticPatchingEnabled() noexcept {
 
 } // namespace WindowsGuestRedZoneProtection
 
-#if defined(_WIN32)
+// sotc: the function decoder and relocator below also serve the BMI1/LZCNT/MOVBE patches on
+// Linux; the red zone and rdtsc patches stay Windows only.
+#if defined(_WIN32) || defined(__linux__)
 
 namespace {
 
@@ -1272,7 +1353,7 @@ DecodedCodeInstruction DecodeCodeInstruction(uintptr_t address, uintptr_t end) {
         const s64 access_start = operand.mem.disp.value;
         const s64 access_size = std::max<s64>(operand.size / 8, 1);
         const s64 range_start = std::max(access_start, -static_cast<s64>(GuestRedZoneSize));
-        const s64 range_end = std::min(access_start + access_size, 0LL);
+        const s64 range_end = std::min(access_start + access_size, s64{0});
         for (s64 offset = range_start; offset < range_end; ++offset) {
             const size_t bit = static_cast<size_t>(offset + static_cast<s64>(GuestRedZoneSize));
             if ((operand.actions & ZYDIS_OPERAND_ACTION_MASK_READ) != 0) {
@@ -1767,6 +1848,9 @@ RedZonePatchResult PatchRedZoneMemoryInstructions(u64 segment_addr, u64 segment_
                                                   std::span<const uintptr_t> function_starts,
                                                   std::span<const uintptr_t> selected_addresses) {
     RedZonePatchResult result{};
+#if !defined(_WIN32)
+    return result; // Linux signal delivery leaves the red zone alone
+#endif
     auto* module = GetContainingModule(reinterpret_cast<void*>(segment_addr));
     if (module == nullptr || function_starts.empty()) {
         return result;
@@ -2293,8 +2377,12 @@ RedZonePatchResult PatchRedZoneMemoryInstructions(u64 segment_addr, u64 segment_
 }
 
 bool NeedsSse4aEmulation() {
+#if defined(_WIN32)
     Cpu cpu;
     return !cpu.has(Cpu::tSSE4a);
+#else
+    return false; // the signal handler interprets the short forms
+#endif
 }
 
 bool NeedsBmiEmulation() {
@@ -2637,6 +2725,9 @@ u64 PatchRdtscInstructions(u64 segment_addr, u64 segment_size,
                            std::span<const uintptr_t> function_starts, void* clock,
                            u64* unpatched) {
     *unpatched = 0;
+#if !defined(_WIN32)
+    return 0; // GenerateClockCall uses the Windows host ABI
+#endif
     auto* module = GetContainingModule(reinterpret_cast<void*>(segment_addr));
     if (module == nullptr || function_starts.empty() || clock == nullptr) {
         return 0;
@@ -2797,7 +2888,7 @@ static bool PatchesAccessViolationHandler(void* context, void* /* fault_address 
 
 static bool PatchesIllegalInstructionHandler(void* context) {
     void* code_address = Common::GetRip(context);
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     if (EmulateBmiTrapSite(context, code_address)) {
         return true;
     }
@@ -2821,7 +2912,7 @@ static bool PatchesIllegalInstructionHandler(void* context) {
             ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
             const auto status =
                 Common::Decoder::Instance()->decodeInstruction(instruction, operands, code_address);
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
             if (ZYAN_SUCCESS(status) && instruction.mnemonic == ZYDIS_MNEMONIC_MOVBE &&
                 FilterNoMOVBE(operands)) {
                 return TryEmulateMovbe(context, code_address, instruction, operands);

@@ -348,6 +348,7 @@ static bool AsyncComputeEnabled() {
 // every graphics pipeline is built on the command processor, as before. The vertex inputs are
 // part of the pipeline there and are read from the draw's vertex buffer sharps, so no pipeline
 // was eligible for the workers: 882 builds of 30-350 ms in 12 minutes in a user's log (RX 570).
+// It also keeps shader translation on the command processor there (see async_translate_ok).
 static bool AsyncNoVidsEnabled() {
     static const bool enabled = [] {
         const char* v = std::getenv("SOTC_ASYNC_NO_VIDS");
@@ -1013,9 +1014,16 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         CollectAsyncPipelines();
     }
     // sotc: full-screen passes (tiny draws, see below) are never skipped, so their shaders are
-    // translated here. Without dynamic vertex input the key needs the vertex shader's sharps.
+    // translated here.
+    // sotc: without dynamic vertex input the key needs the vertex shader's sharps, which is why
+    // translation on the workers waited for the extension. It never depended on it: the key's
+    // vertex formats are read (RefreshGraphicsStages, the vertex_buffer_formats loop) only once
+    // no stage is pending, on this thread, from the draw's own user data; the translation job
+    // and the SPIR-V are the same with and without the extension. SOTC_ASYNC_NO_VIDS=0 keeps
+    // translation on this thread there, as before.
     async_translate_ok = !async_workers.empty() && AsyncTranslateEnabled() &&
-                         liverpool->regs.num_indices > 6 && instance.IsVertexInputDynamicState() &&
+                         liverpool->regs.num_indices > 6 &&
+                         (instance.IsVertexInputDynamicState() || AsyncNoVidsEnabled()) &&
                          !EmulatorSettings.IsShaderCollect();
     translation_pending = false;
     // sotc: PipelineKeyMemo (BbToggle::PipelineKeyMemo disables it, SOTC_PIPE_KEY_MEMO=0 too):

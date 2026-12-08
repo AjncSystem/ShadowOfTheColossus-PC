@@ -283,7 +283,29 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
         }
     }
     std::scoped_lock lock{mutex};
+    // sotc: a reused descriptor bind (SOTC_FAST_BIND) skips BindTextures, so it does not refresh
+    // an image marked here, and nothing else told it: Rasterizer::InvalidateMemory marks the
+    // buffer side first, whose epoch bump is its last act, and the image marks below came after
+    // it; a bulk-write pre-invalidation over memory the buffer tracker holds no clean page of
+    // bumped nothing at all. The draws of the same pipeline that followed in the submit kept the
+    // old texels. The epoch moves here, after the marks (the order rule of the buffer side),
+    // when an image newly became dirty. SOTC_TEX_EPOCH=0: as before.
+    static const bool tex_epoch = [] {
+        const char* v = std::getenv("SOTC_TEX_EPOCH");
+        return !v || v[0] != '0';
+    }();
+    const auto dirty_bits = ImageFlagBits::CpuDirty | ImageFlagBits::MaybeCpuDirty;
+    bool marked = false;
+    SCOPE_EXIT {
+        if (marked && tex_epoch) {
+            SotcStats::mem_epoch.fetch_add(1, std::memory_order_release);
+        }
+    };
     ForEachImageInRegion(pages_start, pages_end - pages_start, [&](ImageId image_id, Image& image) {
+        const auto before = image.flags & dirty_bits;
+        SCOPE_EXIT {
+            marked |= (image.flags & dirty_bits) != before;
+        };
         const auto image_begin = image.info.guest_address;
         const auto image_end = image.info.guest_address + image.info.guest_size;
         if (image.Overlaps(addr, size)) {

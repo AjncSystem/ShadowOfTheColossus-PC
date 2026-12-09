@@ -318,7 +318,7 @@ Linux signals in place of Windows exceptions.
 | GPU | Status |
 |---|---|
 | **AMD** | Works (tested on Fedora): the game starts and renders the intro. |
-| **NVIDIA** | **Needs testing.** |
+| **NVIDIA** | **Works** (#529): RTX 4050 Laptop, driver 620.85, 30 FPS, 60 with FSR 3 frame generation. DLSS / DLSS-G are Windows only. |
 | **Intel** | **Needs testing.** |
 
 On NVIDIA or Intel, please open an issue with the result, your GPU model, driver version and

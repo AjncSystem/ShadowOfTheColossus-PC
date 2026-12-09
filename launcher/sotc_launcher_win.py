@@ -3841,7 +3841,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         question = _('Há uma versão nova: v{new} (você tem v{cur}).\n\n{notes}\n\n',
                      'A new version is available: v{new} (you have v{cur}).\n\n{notes}\n\n').format(
             new=release['version'], cur=VERSION, notes=notes)
-        if not FROZEN:  # running from the sources: nothing to replace, show the release
+        if not sotc_update.can_update():  # running from the sources: nothing to replace, show the release
             if self.messagebox.askyesno('Shadow of the Colossus', question + _('Abrir a página?', 'Open the page?')):
                 open_external(release['page'])
             return

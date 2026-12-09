@@ -18,7 +18,7 @@ layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D OutputTexture;
 layout(set = 0, binding = 2) uniform sampler InputSampler;
 
 layout(push_constant) uniform Params {
-    vec4 strength; // x sharpen, y clarity, z vibrance
+    vec4 strength; // x sharpen, y clarity, z vibrance, w split column (SOTC_ENHANCE_SPLIT; 0 off)
     ivec2 size;
 } params;
 
@@ -40,6 +40,12 @@ void main() {
     }
     const vec3 c = Fetch(p);
     const float l = Luma(c);
+    // SOTC_ENHANCE_SPLIT (comparison only): left of the column untouched, a thin line on it.
+    const int split = int(params.strength.w);
+    if (split > 0 && p.x < split) {
+        imageStore(OutputTexture, p, vec4(p.x >= split - 2 ? vec3(1.0) : c, 1.0));
+        return;
+    }
 
     // 3x3 neighbourhood (cross and corners).
     const float n = Luma(Fetch(p + ivec2(0, -1)));

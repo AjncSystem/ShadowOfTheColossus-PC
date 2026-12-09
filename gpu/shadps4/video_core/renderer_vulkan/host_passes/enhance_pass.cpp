@@ -192,7 +192,13 @@ vk::ImageView EnhancePass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
     static const float sharpen = EnvFloat("SOTC_ENHANCE_SHARPEN", 0.45f);
     static const float clarity = EnvFloat("SOTC_ENHANCE_CLARITY", 0.18f);
     static const float vibrance = EnvFloat("SOTC_ENHANCE_VIBRANCE", 0.10f);
-    EnhanceConstants consts{{sharpen, clarity, vibrance, 0.0f},
+    // SOTC_ENHANCE_SPLIT=1 (comparison shots only): the pass on the right half of the screen.
+    static const bool split = [] {
+        const char* v = std::getenv("SOTC_ENHANCE_SPLIT");
+        return v && v[0] == '1';
+    }();
+    const float split_x = split ? static_cast<float>(size.width / 2) : 0.0f;
+    EnhanceConstants consts{{sharpen, clarity, vibrance, split_x},
                             {static_cast<s32>(size.width), static_cast<s32>(size.height)}};
 
     const std::array<vk::DescriptorImageInfo, 3> info{{

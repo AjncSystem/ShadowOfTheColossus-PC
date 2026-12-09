@@ -1111,7 +1111,8 @@ void BuildItems() {
             })
         .hotkey = "F11";
     {
-        std::vector<MenuChoice> outputs;
+        // sotc: the game window's size (bb-probe reads it once the window is open).
+        std::vector<MenuChoice> outputs{{L("Tamanho da janela", "Window size"), "\"window\""}};
         for (const char* size : {"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160",
                                  "1920x1200", "2560x1600", "2560x1080", "3440x1440", "3840x1600",
                                  "3840x1080", "5120x1440"}) {

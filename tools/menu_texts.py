@@ -13,6 +13,7 @@ _ROWS = [
     ('Alterna entre janela e tela cheia.', 'Cambia entre ventana y pantalla completa.',
      '在窗口和全屏之间切换。', '창 모드와 전체 화면을 전환합니다.', 'Переключает между окном и полным экраном.'),
     ('Janela', 'Ventana', '窗口', '창 모드', 'Окно'),
+    ('Tamanho da janela', 'Tamaño de la ventana', '窗口大小', '창 크기', 'Размер окна'),
     ('Resolução de saída', 'Resolución de salida', '输出分辨率', '출력 해상도', 'Выходное разрешение'),
     ('O tamanho da imagem final. Com DLSS ou FSR 4 o jogo desenha menor e amplia até ela.',
      'El tamaño de la imagen final. Con DLSS o FSR 4 el juego renderiza más pequeño y la escala hasta ella.',

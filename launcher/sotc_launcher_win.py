@@ -407,7 +407,11 @@ SCREENS = [('1600x900', '16:9, 900p'), ('1920x1080', '16:9, 1080p'), ('2560x1440
            ('1920x1200', '16:10'), ('2560x1600', '16:10'),
            ('2560x1080', '21:9'), ('3440x1440', '21:9'), ('3840x1600', '21:9'),
            ('3840x1080', '32:9'), ('5120x1440', '32:9')]
-OUTPUTS = [('1280x720', ('1280 × 720 (16:9, 720p)', '1280 × 720 (16:9, 720p)'))] + [
+# sotc: 'window': the size of the game window, read by bb-probe once the window is open (fullscreen:
+# the screen the window covers; a tiling or nested compositor: the size it gives the window).
+OUTPUT_WINDOW = 'window'
+OUTPUTS = [(OUTPUT_WINDOW, ('Tamanho da janela', 'Window size')),
+           ('1280x720', ('1280 × 720 (16:9, 720p)', '1280 × 720 (16:9, 720p)'))] + [
     (size, (f"{size.replace('x', ' × ')} ({label})",) * 2) for size, label in SCREENS]
 UPSCALERS = [('fsr1', ('FSR 1 (AMD, qualquer placa)', 'FSR 1 (AMD, any GPU)')),
              ('dlss', ('NVIDIA DLSS (experimental)', 'NVIDIA DLSS (experimental)')),
@@ -1158,7 +1162,15 @@ def game_environment(s):
     upscaler = s.get('upscaler', 'fsr1')
     if not IS_WINDOWS and upscaler in ('dlss', 'fsr4'):  # Windows DLLs only (#513)
         upscaler = 'fsr1'
-    if upscaler in ('dlss', 'fsr4') and env['SOTC_NEO'] == '0':
+    if output == OUTPUT_WINDOW:
+        # bb-probe picks the render size from the window (src/runtime_render_window.c), with the
+        # same rules: the render grid, DLSS / FSR 4 smaller by their factor, PS4 Pro mode's own sizes
+        # unless the window is wider than 16:9.
+        env['SOTC_RENDER_RES'] = OUTPUT_WINDOW
+        mode = s.get('dlss_mode')
+        if upscaler in ('dlss', 'fsr4') and mode != 'dlaa':
+            env['SOTC_RENDER_SCALE'] = str(DLSS_FACTORS.get(mode, 1.5))
+    elif upscaler in ('dlss', 'fsr4') and env['SOTC_NEO'] == '0':
         env['SOTC_RENDER_RES'] = dlss_render(output, s.get('dlss_mode'))
     elif output not in ('1280x720', '1920x1080') and env['SOTC_NEO'] == '0':
         env['SOTC_RENDER_RES'] = render_size(output)
@@ -2464,8 +2476,9 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                                                                      'Choose the game folder first.'), fg=MUTED)
 
     def summary(self):
+        output = self.var('output_res').get()
         parts = [dict((k, _(*v)) for k, v in FPS_MODES).get(self.var('fps_mode').get(), '30 FPS'),
-                 self.var('output_res').get().replace('x', ' × '),
+                 _(*dict(OUTPUTS)[output]) if output == OUTPUT_WINDOW else output.replace('x', ' × '),
                  {'fsr1': 'FSR 1', 'dlss': 'DLSS', 'fsr4': 'FSR 4'}.get(self.var('upscaler').get(), 'bilinear')]
         framegen = self.var('framegen').get()
         if framegen != 'off':

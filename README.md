@@ -1,4 +1,4 @@
-# Shadow of the Colossus — PC native port · v0.79.2
+# Shadow of the Colossus — PC native port · v0.80
 
 <a href="https://recomplauncher.com/game/shadowofthecolossus-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -101,6 +101,7 @@ Everything is saved automatically.
 | **Sound** | Volume (up to 500%), channels, subwoofer in stereo, console sound modules |
 | **Controls** | Vibration, mouse camera, sensitivity, invert Y, button icons (PlayStation / Xbox) |
 | **Game** | Menu language, game language |
+| **Trophies** | Progress, every trophy with its icon, grade and unlock date (hidden ones stay hidden until earned) |
 | **Debug** | Bluepoint's debug menu, skip logos / intro, texture memory watch, DLSS vs FSR 1 comparison, texture capture / reload |
 
 | Key | What it does |
@@ -111,6 +112,7 @@ Everything is saved automatically.
 | **F8** | Frame generation: off → DLSS-G → FSR 3 (where available) |
 | **F10** | Performance overlay |
 | **F11** | Window / fullscreen |
+| **Home** | SotC Enhance: off → Light → Soft → Aggressive |
 
 ### Texture quality
 
@@ -214,7 +216,7 @@ Each row: the symptom players saw, the cause found, the fix, the switch that tur
 | Decals painting over objects in front of them | Missing early fragment tests | Early depth tests for SotC (`IsSotc()`, both serials) | — | C1 |
 | GPU hang ~2 min into the intro on 32-lane paths | Missing LDS barriers | Barriers on NVIDIA and sub-64 subgroups | `SOTC_AMD64_LDS=0` | 0.57, 0.60.5 |
 | Far shadows blinking | Shadow reuse redrew far cascades every other frame | Off by default (it gained no FPS) | launcher option | 0.59.1 |
-| Grey/white rectangles over the sky, dust and particles in some sessions | Under investigation; tied to the 0.78 draw-thread reuse shortcut (DrawReplay) | DrawReplay off by default | `SOTC_DRAWREPLAY=1` (on) | 0.79.1 |
+| Grey/white rectangles over the sky, dust and particles in some sessions | The GPU gathered textures from game memory when it ran, after the game had reused those pages (24 GB+ PCs) | Texture gathering off by default (DrawReplay also off since 0.79.1) | `SOTC_TEX_GATHER=1` (on) | 0.80 |
 
 ### Frame rate, pacing and stutter
 
@@ -240,6 +242,7 @@ Each row: the symptom players saw, the cause found, the fix, the switch that tur
 | AMD FSR 4.1 | Official SDK 2.4: FSR 4.1 on RX 6000+, FSR 3.1 elsewhere | 0.72 |
 | Frame generation | DLSS-G (RTX 40/50, 2x–6x on RTX 50) and FSR 3 (any GPU); HUD-less composition so text and bars stay still (`SOTC_FG_UI_COPY=0` turns the HUD copy off) | 0.58, 0.70, 0.74 |
 | HDR10 | Experimental output and the game's HDR rendering | 0.71 |
+| SotC Enhance | The port's own pass after the upscaler: adaptive sharpening and a gentle contrast touch, Light / Soft / Aggressive, live on Home (`SOTC_ENHANCE=0/1/2/3`) | 0.80 |
 | High quality textures | The game was never told which textures were in use, so it never streamed them | 0.58.1 |
 | Water | `S_WQM_B64` was ignored (flat water); a shader loop guard cut reflection rays short | 0.56, 0.0.13 |
 | Dark-area colours at high brightness | A continuous gamma curve | 0.76 |
@@ -301,8 +304,8 @@ Verification modes compare a fast path with the full one on every draw:
 
 - **First start after an update** that changes the shader translation: the first load is slower
   and each area hitches once while the cache is rebuilt.
-- **Grey/white rectangles** over the sky or particles in some sessions: fixed in 0.79.1 by turning
-  DrawReplay off; if you still see them, attach `user/last_run.log` to #488.
+- **Grey/white rectangles** over the sky or particles: fixed in 0.80 (`SOTC_TEX_GATHER` off); if you
+  still see them, attach `user/last_run.log` to #488.
 - **Intel Arc**: the driver can crash in `igvk64.dll` while shaders compile (Intel's own issue,
   IGCIT #1614); a fresh install sometimes avoids it. Performance on Arc is still low.
 - **Texture quality Maximum** in PS4 Pro mode is experimental.
@@ -354,6 +357,7 @@ chmod +x SotC-PC-*-linux-x86_64.AppImage
 
 | Version | Improvements and fixes |
 |---|---|
+| **0.80** | 🖼️ **Grey/white rectangles over the sky and particles fixed** (#488, #504, #526: `SOTC_TEX_GATHER` off by default). ✨ **SotC Enhance**: the port's own image pass, Light / Soft / Aggressive, switched live with **Home** (~0.07 ms). 🏆 **Trophies** (Alexatre, #520): record, on-screen card with icon and sound, F1 Trophies tab, platinum. Plus everything from 0.79.2. 🐧 AppImage self-update (#532). |
 | **0.79.2** | 🧯 **Crash on horseback after hours of play fixed** (`0x494ab`, #523). ⚡ **No more hitches after an hour of play on 12 GB+ cards** (#525: "Normal" keeps 4 GB free, never above "High"). 🐧 Linux: CPUs without BMI1/LZCNT/MOVBE supported (#528). |
 | **0.79.1** | 🖼️ **Grey/white rectangles over the sky, dust and particles fixed** (#488, #504: DrawReplay off by default again, `SOTC_DRAWREPLAY=1` turns it on). 🐧 Linux: Xbox button icons in the AppImage (#481), SOTC_PIN, FSR 3 frame generation only (#513). |
 | **0.79** | 🖼️ **Intel Arc A-series: black 3D models fixed** (#491). ⚙️ **F1 changes kept when playing through RecompLauncher** (#507). 🧰 Clear message when `boot.bin` cannot be written (#495). 📦 **Package from 149 to 95 MB** (minimal FFmpeg, no numpy). |

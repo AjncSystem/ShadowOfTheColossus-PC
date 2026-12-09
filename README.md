@@ -101,7 +101,7 @@ Everything is saved automatically.
 | **Sound** | Volume (up to 500%), channels, subwoofer in stereo, console sound modules |
 | **Controls** | Vibration, mouse camera, sensitivity, invert Y, button icons (PlayStation / Xbox) |
 | **Game** | Menu language, game language |
-| **Trophies** | Progress, every trophy with its icon, grade and unlock date (hidden ones stay hidden until earned) |
+| **Trophies** | Progress by grade, all 38 trophies with how to earn each one (the project's own guide; hidden ones only once earned), unlock dates, All / Earned / Missing filter, trophy sound volume |
 | **Debug** | Bluepoint's debug menu, skip logos / intro, texture memory watch, DLSS vs FSR 1 comparison, texture capture / reload |
 
 | Key | What it does |

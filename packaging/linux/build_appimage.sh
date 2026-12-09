@@ -36,6 +36,9 @@ cp -r launcher/assets "$app/launcher/"
 # Xbox button icons: the launcher sets SOTC_TEX_REPLACE to <port>/glyphs/xbox when they are chosen.
 cp -r glyphs "$app/"
 install -m755 out/bb-probe out/bb-gpu-capabilities "$app/bin/"
+# The project's own trophy guide (names and how to earn each one; no game text), next to bb-probe
+# like on Windows (runtime_trophy.c looks for it there).
+install -m644 packaging/sotc/trophy_guide.csv "$app/bin/"
 install -m755 out/gpu/libbbgpu.so "$app/bin/gpu/"
 strip --strip-debug "$app/bin/bb-probe" "$app/bin/bb-gpu-capabilities" "$app/bin/gpu/libbbgpu.so"
 

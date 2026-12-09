@@ -58,6 +58,30 @@ int bbgpu_text_input_poll(char *out_utf8, uint64_t size);
 int bbgpu_mouse_take(float *dx, float *dy, unsigned *buttons);
 /* 1 while the in-game settings menu is open: the game's pad input is held neutral. */
 int bbgpu_overlay_captures_input(void);
+/* sotc: local trophies (src/runtime_trophy.c). A row of the in-game menu's Trophies tab; the
+ * strings are copied (NULL: unknown, the menu shows the number). */
+typedef struct {
+    int32_t id;
+    char grade;              /* 'P', 'G', 'S', 'B', 0 unknown */
+    int32_t hidden;          /* hidden until unlocked */
+    int64_t unlocked_time;   /* unix seconds, 0: locked */
+    const char *name, *detail;
+    const char *icon;        /* PNG path (user/trophies/icons), or NULL */
+} BbTrophyRow;
+/* The whole trophy list (any thread; kept until the next call). title: the game's name or NULL. */
+void bbgpu_trophy_list(const BbTrophyRow *rows, int count, const char *title_utf8);
+/* A newly unlocked trophy, for the on-screen card (strings only valid during the call). */
+typedef struct {
+    int32_t id;
+    char grade;              /* 'P', 'G', 'S', 'B', 0 unknown */
+    const char *name;        /* NULL: unknown (no trophy key or list) */
+    const char *detail;      /* NULL: none */
+    const char *icon;        /* PNG path, or NULL */
+    int32_t unlocked;        /* trophies unlocked now, this one included */
+    int32_t total;           /* trophies in the list, 0: unknown */
+} BbTrophyToast;
+/* Shows the card for duration_ms with the trophy sound (any thread); several are shown in turn. */
+void bbgpu_trophy_toast(const BbTrophyToast *toast, int duration_ms);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
 unsigned bbgpu_symbol_count(void);
 /* sotc: where the engine keeps the pointer to its TargetFramesPerSeconds value (fps60game mode):

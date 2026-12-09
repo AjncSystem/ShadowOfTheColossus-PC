@@ -8,8 +8,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -55,6 +57,12 @@ asm(".section .rdata,\"dr\"\n"
     ".incbin \"" BB_FONT_PATH "\"\n"
     ".global bb_font_ttf_end\n"
     "bb_font_ttf_end:\n"
+    ".balign 16\n"
+    ".global bb_font_bold_ttf\n"
+    "bb_font_bold_ttf:\n"
+    ".incbin \"" BB_FONT_BOLD_PATH "\"\n"
+    ".global bb_font_bold_ttf_end\n"
+    "bb_font_bold_ttf_end:\n"
     ".text\n");
 #else
 asm(".section .rodata\n"
@@ -66,10 +74,21 @@ asm(".section .rodata\n"
     ".hidden bb_font_ttf_end\n"
     ".global bb_font_ttf_end\n"
     "bb_font_ttf_end:\n"
+    ".balign 16\n"
+    ".hidden bb_font_bold_ttf\n"
+    ".global bb_font_bold_ttf\n"
+    "bb_font_bold_ttf:\n"
+    ".incbin \"" BB_FONT_BOLD_PATH "\"\n"
+    ".hidden bb_font_bold_ttf_end\n"
+    ".global bb_font_bold_ttf_end\n"
+    "bb_font_bold_ttf_end:\n"
     ".previous\n");
 #endif
 extern "C" const unsigned char bb_font_ttf[];
 extern "C" const unsigned char bb_font_ttf_end[];
+// sotc: DejaVu Sans Bold (same license), for the trophy card.
+extern "C" const unsigned char bb_font_bold_ttf[];
+extern "C" const unsigned char bb_font_bold_ttf_end[];
 
 extern "C" void runtime_restart(void); // bb-probe (probe.c)
 
@@ -93,6 +112,40 @@ std::vector<std::string> list_items;
 // PS4 and shadPS4 lists. Loaded once per file, kept for the session.
 std::vector<std::string> list_icons, pending_icons;
 std::unordered_map<std::string, ImTextureData*> icon_textures;
+
+// sotc: an RGBA picture shrunk to fit max_side by averaging every source pixel each output pixel
+// covers (alpha-weighted). The overlay's sampler has no mipmaps: a 240 px trophy icon drawn at
+// 40 px would show only a few of its pixels and fine detail turns into noise.
+std::vector<unsigned char> ShrinkRgba(const unsigned char* src, int w, int h, int& out_w, int& out_h,
+                                      int max_side) {
+    const float scale = float(max_side) / float(std::max(w, h));
+    out_w = std::max(1, int(float(w) * scale + 0.5f));
+    out_h = std::max(1, int(float(h) * scale + 0.5f));
+    std::vector<unsigned char> out(size_t(out_w) * out_h * 4);
+    for (int oy = 0; oy < out_h; ++oy) {
+        const int y0 = oy * h / out_h, y1 = std::max(y0 + 1, (oy + 1) * h / out_h);
+        for (int ox = 0; ox < out_w; ++ox) {
+            const int x0 = ox * w / out_w, x1 = std::max(x0 + 1, (ox + 1) * w / out_w);
+            double r = 0, g = 0, b = 0, a = 0;
+            for (int y = y0; y < y1; ++y) {
+                const unsigned char* p = src + (size_t(y) * w + x0) * 4;
+                for (int x = x0; x < x1; ++x, p += 4) {
+                    r += double(p[0]) * p[3];
+                    g += double(p[1]) * p[3];
+                    b += double(p[2]) * p[3];
+                    a += p[3];
+                }
+            }
+            unsigned char* o = &out[(size_t(oy) * out_w + ox) * 4];
+            const double count = double(x1 - x0) * double(y1 - y0);
+            o[0] = a > 0 ? (unsigned char)std::lround(r / a) : 0;
+            o[1] = a > 0 ? (unsigned char)std::lround(g / a) : 0;
+            o[2] = a > 0 ? (unsigned char)std::lround(b / a) : 0;
+            o[3] = (unsigned char)std::lround(a / count);
+        }
+    }
+    return out;
+}
 
 ImTextureData* IconTexture(const std::string& path) {
     if (path.empty()) {
@@ -160,6 +213,135 @@ long long NowMs() {
 
 bool ToastShown() {
     return NowMs() < toast_until_ms.load(std::memory_order_relaxed);
+}
+
+// sotc: trophies (runtime_trophy.c through bbgpu_trophy_*): the list for the Trophies tab and the
+// toasts that wait for the one on screen. Their own mutex: the game thread never takes
+// imgui_mutex for them (lock order: imgui_mutex, then trophy_mutex).
+struct TrophyEntry {
+    int id = 0;
+    char grade = 0; // 'P', 'G', 'S', 'B', 0: unknown (no trophy key)
+    bool hidden = false;
+    long long time = 0; // local wall-clock seconds (bbgpu.cpp), 0: locked
+    std::string name, detail;
+    std::string icon; // PNG path (user/trophies/icons), empty: none
+};
+std::mutex trophy_mutex;
+std::vector<TrophyEntry> trophy_rows;
+std::string trophy_title;
+std::atomic<int> trophy_version{0}; // bumped by SetTrophies: the menu builds its rows again
+// The trophy card (top right): the ones waiting (under trophy_mutex) and the one on screen (under
+// imgui_mutex), shown from card_start_ms to card_until_ms.
+struct TrophyCard {
+    int id = 0;
+    char grade = 0;
+    std::string name, detail, icon;
+    int unlocked = 0, total = 0, ms = 0;
+};
+std::deque<TrophyCard> card_queue;
+std::atomic<int> card_queued{0};
+TrophyCard card;
+std::atomic<long long> card_start_ms{0}, card_until_ms{0};
+
+bool CardShown() {
+    return NowMs() < card_until_ms.load(std::memory_order_relaxed);
+}
+
+// sotc: the trophy icons, all in one texture per drawn size (the menu's rows, the toast): one
+// upload and one descriptor instead of one small texture per icon, which came out as garbage
+// when there were dozens of them (2 Dec). Each icon is shrunk to its cell (ShrinkRgba) and kept
+// 1 px apart so bilinear filtering does not bleed. Render thread, under imgui_mutex.
+struct IconAtlas {
+    int side = 0, cell = 0, cols = 0, rows = 0;
+    ImTextureData* tex = nullptr;
+    std::unordered_map<std::string, int> slot; // path -> cell index, -1: could not be read
+};
+std::vector<IconAtlas> icon_atlases;
+
+void BuildIconAtlas(IconAtlas& at, int side, const std::string& extra) {
+    std::vector<std::string> paths;
+    {
+        std::scoped_lock lock{trophy_mutex};
+        for (const TrophyEntry& t : trophy_rows) {
+            if (!t.icon.empty()) {
+                paths.push_back(t.icon);
+            }
+        }
+    }
+    paths.push_back(extra);
+    std::sort(paths.begin(), paths.end());
+    paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+    if (at.tex) {
+        at.tex->WantDestroyNextFrame = true; // the backend frees it once no frame uses it
+    }
+    at = IconAtlas{};
+    at.side = side;
+    at.cell = side + 2;
+    const int n = int(paths.size());
+    at.cols = std::max(1, int(std::ceil(std::sqrt(double(n)))));
+    at.rows = std::max(1, (n + at.cols - 1) / at.cols);
+    ImTextureData* tex = IM_NEW(ImTextureData)();
+    tex->Create(ImTextureFormat_RGBA32, at.cols * at.cell, at.rows * at.cell);
+    std::memset(tex->GetPixels(), 0, size_t(tex->Width) * tex->Height * 4);
+    int next = 0;
+    for (const std::string& path : paths) {
+        int w = 0, h = 0, comp = 0;
+        unsigned char* pixels = stbi_load(path.c_str(), &w, &h, &comp, 4);
+        if (!pixels) {
+            at.slot[path] = -1;
+            continue;
+        }
+        int sw = w, sh = h;
+        std::vector<unsigned char> small;
+        const unsigned char* src = pixels;
+        if (std::max(w, h) > side) {
+            small = ShrinkRgba(pixels, w, h, sw, sh, side);
+            src = small.data();
+        }
+        sw = std::min(sw, side);
+        sh = std::min(sh, side);
+        const int cx = (next % at.cols) * at.cell + 1 + (side - sw) / 2;
+        const int cy = (next / at.cols) * at.cell + 1 + (side - sh) / 2;
+        const int src_w = small.empty() ? w : sw;
+        for (int y = 0; y < sh; ++y) {
+            std::memcpy(static_cast<unsigned char*>(tex->GetPixelsAt(cx, cy + y)), src + size_t(y) * src_w * 4,
+                        size_t(sw) * 4);
+        }
+        stbi_image_free(pixels);
+        at.slot[path] = next++;
+    }
+    ImGui::RegisterUserTexture(tex);
+    at.tex = tex;
+}
+
+// A trophy icon at `side` pixels: the atlas texture and the icon's UV rectangle.
+bool TrophyIcon(const std::string& path, int side, ImTextureRef& ref, ImVec2& uv0, ImVec2& uv1) {
+    if (path.empty() || side <= 0) {
+        return false;
+    }
+    IconAtlas* at = nullptr;
+    for (IconAtlas& a : icon_atlases) {
+        if (a.side == side) {
+            at = &a;
+        }
+    }
+    if (!at) {
+        icon_atlases.emplace_back();
+        at = &icon_atlases.back();
+    }
+    if (!at->tex || !at->slot.count(path)) {
+        BuildIconAtlas(*at, side, path); // a new list (or size): built again with every icon
+    }
+    const auto it = at->slot.find(path);
+    if (it == at->slot.end() || it->second < 0) {
+        return false;
+    }
+    const float tw = float(at->tex->Width), th = float(at->tex->Height);
+    const int x = (it->second % at->cols) * at->cell + 1, y = (it->second / at->cols) * at->cell + 1;
+    ref = at->tex->GetTexRef();
+    uv0 = ImVec2(float(x) / tw, float(y) / th);
+    uv1 = ImVec2(float(x + side) / tw, float(y + side) / th);
+    return true;
 }
 
 // sotc: the performance overlay (show_fps=1 in sotc.ini, or SOTC_FPS / SOTC_OVERLAY=1; F10
@@ -490,6 +672,8 @@ const char* L(const char* pt, const char* en) {
 // Chinese and Korean need glyphs DejaVu Sans does not have: Windows' own fonts are merged into the
 // menu font when one of these languages is chosen (ImGui 1.92 loads glyphs as they are drawn).
 bool cjk_font_loaded = false;
+ImFont* font_regular = nullptr; // sotc: the menu font
+ImFont* font_bold = nullptr;    // sotc: its bold face (the trophy card)
 void EnsureCjkFont() {
     const int lang = MenuLanguage();
     if (cjk_font_loaded || (lang != kLangZh && lang != kLangKo)) {
@@ -502,15 +686,22 @@ void EnsureCjkFont() {
     for (const char* file : {"msyh.ttc", "malgun.ttf", "simsun.ttc"}) {
         std::error_code ec;
         if (std::filesystem::exists(fonts + file, ec)) {
-            ImFontConfig config;
-            config.MergeMode = true;
-            ImGui::GetIO().Fonts->AddFontFromFileTTF((fonts + file).c_str(), 18.0f, &config);
+            // sotc: into the regular and the bold face (else MergeMode picks the last one added).
+            for (ImFont* dst : {font_regular, font_bold}) {
+                if (!dst) {
+                    continue;
+                }
+                ImFontConfig config;
+                config.MergeMode = true;
+                config.DstFont = dst;
+                ImGui::GetIO().Fonts->AddFontFromFileTTF((fonts + file).c_str(), 18.0f, &config);
+            }
         }
     }
 #endif
 }
 
-enum MenuTab { kTabDisplay, kTabPerf, kTabGrass, kTabSound, kTabControls, kTabGame, kTabDebug, kTabCount };
+enum MenuTab { kTabDisplay, kTabPerf, kTabGrass, kTabSound, kTabControls, kTabGame, kTabTrophies, kTabDebug, kTabCount };
 
 struct MenuChoice {
     std::string label;
@@ -529,10 +720,14 @@ struct MenuItem {
     std::function<bool()> enabled;
     bool restart = false;                  // ◆: read when the game starts
     bool action = false;                   // a button (one choice that runs something)
+    bool info = false;                     // sotc: a read-only line (the Trophies tab)
+    std::string icon;                      // sotc: a picture left of the label (PNG path)
+    bool icon_dim = false;                 // sotc: drawn faded (a locked trophy)
 };
 
 std::vector<MenuItem> items;
 int items_lang = -1;
+int items_trophies = -1; // sotc: the trophy_version the rows were built from
 std::atomic<int> pending_fullscreen{-1}; // the menu's choice, for the window thread (UpdateTextInput)
 int menu_tab = kTabDisplay;
 std::array<int, kTabCount> menu_row{};
@@ -631,9 +826,221 @@ bool UpscalerIsTemporal() {
     return v.empty() ? UpscalerAtStartIsTemporal() : v == "dlss" || v == "fsr4";
 }
 
+// sotc: the trophy sound. user/trophy_sound.wav when the player puts one there, else a chime made
+// here (two soft bell notes a fifth apart: nothing taken from a console or a store). Played on
+// its own SDL stream (SDL mixes it with the game's), at the volume of the Trophies tab
+// (launcher setting trophy_sound: off, low, medium, high).
+float TrophySoundGain() {
+    const std::string v = LoadLauncherSetting("trophy_sound");
+    return v == "off" ? 0.0f : v == "low" ? 0.3f : v == "high" ? 1.0f : 0.6f;
+}
+
+std::vector<float> TrophyChime(int rate) {
+    struct Note {
+        float start, freq, amp;
+    };
+    static const Note notes[] = {{0.00f, 1046.50f, 0.55f}, {0.12f, 1567.98f, 0.50f}, {0.12f, 523.25f, 0.12f}};
+    static const float partials[][2] = {{1.0f, 1.0f}, {2.0f, 0.28f}, {3.0f, 0.10f}, {4.16f, 0.05f}};
+    const int n = int(1.5f * float(rate));
+    std::vector<float> out(size_t(n), 0.0f);
+    constexpr float two_pi = 6.28318530718f;
+    for (const Note& note : notes) {
+        for (int i = int(note.start * float(rate)); i < n; ++i) {
+            const float t = float(i) / float(rate) - note.start;
+            const float attack = 1.0f - std::exp(-t / 0.004f);
+            float v = 0.0f;
+            for (const auto& p : partials) {
+                const float tau = 0.50f / std::pow(p[0], 0.8f); // higher partials fade sooner
+                v += p[1] * std::exp(-t / tau) * std::sin(two_pi * note.freq * p[0] * t);
+            }
+            out[size_t(i)] += note.amp * attack * v;
+        }
+    }
+    float peak = 0.0f;
+    for (const float v : out) {
+        peak = std::max(peak, std::abs(v));
+    }
+    for (float& v : out) {
+        v *= peak > 0.0f ? 0.85f / peak : 0.0f;
+    }
+    return out;
+}
+
+void PlayTrophySound() {
+    const float gain = TrophySoundGain();
+    if (gain <= 0.0f) {
+        return;
+    }
+    static std::mutex sound_mutex;
+    static bool tried = false;
+    static SDL_AudioStream* stream = nullptr;
+    static std::vector<unsigned char> sound;
+    std::scoped_lock lock{sound_mutex};
+    if (!tried) {
+        tried = true;
+        const char* mode = std::getenv("BB_AUDIO");
+        if ((mode && std::strcmp(mode, "none") == 0) || !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+            return;
+        }
+        SDL_AudioSpec spec{SDL_AUDIO_F32, 1, 48000};
+        const char* user = std::getenv("BB_GPU_USER_DIR");
+        const std::string wav = std::string(user && *user ? user : "user") + "/trophy_sound.wav";
+        Uint8* buffer = nullptr;
+        Uint32 length = 0;
+        if (SDL_LoadWAV(wav.c_str(), &spec, &buffer, &length)) {
+            sound.assign(buffer, buffer + length);
+            SDL_free(buffer);
+            SotcEvent::Log("TROPHY", "%s %s", SotcUi::T("Som de troféu:", "Trophy sound:"), wav.c_str());
+        } else {
+            spec = SDL_AudioSpec{SDL_AUDIO_F32, 1, 48000};
+            const std::vector<float> chime = TrophyChime(spec.freq);
+            sound.assign(reinterpret_cast<const unsigned char*>(chime.data()),
+                         reinterpret_cast<const unsigned char*>(chime.data() + chime.size()));
+        }
+        // The game's device when SOTC_AUDIO_DEVICE names one (runtime_audio.c), else the default.
+        SDL_AudioDeviceID device = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+        if (const char* want = std::getenv("SOTC_AUDIO_DEVICE"); want && *want) {
+            int count = 0;
+            if (SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count)) {
+                for (int i = 0; i < count; ++i) {
+                    const char* name = SDL_GetAudioDeviceName(ids[i]);
+                    if (name && std::strstr(name, want)) {
+                        device = ids[i];
+                        break;
+                    }
+                }
+                SDL_free(ids);
+            }
+        }
+        stream = SDL_OpenAudioDeviceStream(device, &spec, nullptr, nullptr);
+        if (stream) {
+            SDL_ResumeAudioStreamDevice(stream);
+        } else {
+            std::fprintf(stderr, "Overlay: trophy sound unavailable (%s)\n", SDL_GetError());
+        }
+    }
+    if (!stream || sound.empty()) {
+        return;
+    }
+    SDL_ClearAudioStream(stream);
+    SDL_SetAudioStreamGain(stream, gain);
+    SDL_PutAudioStreamData(stream, sound.data(), int(sound.size()));
+}
+
+// sotc: the Trophies tab: one read-only row per trophy, built from runtime_trophy.c's list.
+std::string TrophyDate(long long when) {
+    // `when` is already local wall-clock time (bbgpu.cpp): read its fields as UTC.
+    const std::time_t t = static_cast<std::time_t>(when);
+    const std::tm* tm = std::gmtime(&t); // the render thread only (under imgui_mutex)
+    char text[32] = "";
+    if (tm) {
+        std::strftime(text, sizeof(text), MenuLanguage() == kLangPt ? "%d/%m/%Y %H:%M" : "%Y-%m-%d %H:%M", tm);
+    }
+    return text;
+}
+
+const char* TrophyGrade(char grade) {
+    switch (grade) {
+    case 'P':
+        return L("Platina", "Platinum");
+    case 'G':
+        return L("Ouro", "Gold");
+    case 'S':
+        return L("Prata", "Silver");
+    case 'B':
+        return L("Bronze", "Bronze");
+    default:
+        return "";
+    }
+}
+
+void BuildTrophyItems() {
+    std::vector<TrophyEntry> rows;
+    std::string title;
+    {
+        std::scoped_lock lock{trophy_mutex};
+        rows = trophy_rows;
+        title = trophy_title;
+    }
+    const char* key_help =
+        L("Para ver nomes, descrições e a platina, coloque a chave de troféus do seu PS4 (32 dígitos hexadecimais, a ReleaseTrophyKey) em user/trophy_key.txt, ou uma lista sua dos troféus em user/trophy_list.csv (colunas ID, Tipo, Nome, Descricao), e reinicie o jogo. Os troféus já ganhos continuam guardados em user/trophies.",
+          "To see names, descriptions and the platinum, put your PS4's trophy key (32 hex digits, the ReleaseTrophyKey) in user/trophy_key.txt, or your own list of the trophies in user/trophy_list.csv (columns ID, Type, Name, Description), and restart the game. Trophies already earned stay recorded in user/trophies.");
+    bool named = false;
+    int unlocked = 0;
+    for (const TrophyEntry& t : rows) {
+        named = named || !t.name.empty();
+        unlocked += t.time != 0;
+    }
+    const auto add_info = [](std::string label, std::string help, std::string value) -> MenuItem& {
+        MenuItem& item = AddLive(kTabTrophies, "", "", {{std::move(value), "0"}}, [] { return 0; }, [](int) {});
+        item.label = std::move(label);
+        item.help = std::move(help);
+        item.info = true;
+        return item;
+    };
+    // The summary row.
+    {
+        char count[64];
+        if (named) {
+            std::snprintf(count, sizeof(count), "%d / %d", unlocked, int(rows.size()));
+        } else {
+            std::snprintf(count, sizeof(count), "%d", unlocked);
+        }
+        std::string help = named ? std::string(L("Troféus desbloqueados neste PC. Ficam guardados em user/trophies.",
+                                                 "Trophies unlocked on this PC. They are recorded in user/trophies."))
+                                 : std::string(key_help);
+        add_info(title.empty() ? std::string(L("Troféus", "Trophies")) : title, std::move(help), count);
+    }
+    // The sound of the trophy card; a change plays it.
+    AddLive(kTabTrophies, L("Som do troféu", "Trophy sound"),
+            L("Toca quando um troféu é desbloqueado. Para usar outro som, coloque um arquivo user/trophy_sound.wav e reinicie o jogo.",
+              "Plays when a trophy unlocks. To use another sound, put a file user/trophy_sound.wav and restart the game."),
+            {{L("Desligado", "Off"), "0"}, {L("Baixo", "Low"), "1"}, {L("Médio", "Medium"), "2"}, {L("Alto", "High"), "3"}},
+            [] {
+                const std::string v = LoadLauncherSetting("trophy_sound");
+                return v == "off" ? 0 : v == "low" ? 1 : v == "high" ? 3 : 2;
+            },
+            [](int i) {
+                static const char* const values[] = {"off", "low", "medium", "high"};
+                SaveLauncherSetting("trophy_sound", std::string("\"") + values[i] + "\"");
+                PlayTrophySound();
+            });
+    if (rows.empty()) {
+        add_info(L("Nenhum troféu ainda", "No trophies yet"), key_help, "—");
+        return;
+    }
+    for (const TrophyEntry& t : rows) {
+        const bool secret = t.hidden && !t.time;
+        std::string label;
+        if (t.name.empty()) {
+            char number[64];
+            std::snprintf(number, sizeof(number), L("Troféu nº %d", "Trophy #%d"), t.id);
+            label = number;
+        } else if (secret) {
+            label = L("Troféu oculto", "Hidden trophy");
+        } else {
+            label = t.name;
+        }
+        if (const char* grade = TrophyGrade(t.grade); *grade) {
+            label = std::string("[") + grade + "]  " + label;
+        }
+        std::string help = secret ? std::string(L("Desbloqueie este troféu para ver o que ele pede.",
+                                                  "Unlock this trophy to see what it asks for."))
+                           : !t.detail.empty() ? t.detail
+                                               : std::string(key_help);
+        const std::string value = t.time ? TrophyDate(t.time) : std::string(L("Bloqueado", "Locked"));
+        MenuItem& item = add_info(std::move(label), std::move(help), value);
+        if (!secret) {
+            item.icon = t.icon;
+            item.icon_dim = !t.time;
+        }
+    }
+}
+
 void BuildItems() {
     items.clear();
     items_lang = MenuLanguage();
+    items_trophies = trophy_version.load(std::memory_order_relaxed);
     auto& s = BbSettings::Get();
 
     // ---- Display
@@ -1157,6 +1564,8 @@ void BuildItems() {
         reload.hotkey = "F9";
         reload.action = true;
     }
+    // ---- Trophies (sotc)
+    BuildTrophyItems();
     (void)s;
 }
 
@@ -1185,7 +1594,7 @@ void PickChoice(MenuItem& item, int choice) {
 
 void StepItem(MenuItem& item, int direction) {
     const int n = int(item.choices.size());
-    if (n == 0 || !ItemEnabled(item)) {
+    if (n == 0 || !ItemEnabled(item) || item.info) {
         return;
     }
     if (item.action) { // a button: any change runs it
@@ -1285,7 +1694,7 @@ std::string Fit(float px, const std::string& text, float width) {
 }
 
 void DrawMenu() {
-    if (items_lang != MenuLanguage()) {
+    if (items_lang != MenuLanguage() || items_trophies != trophy_version.load(std::memory_order_relaxed)) {
         BuildItems();
     }
     for (const int input : menu_inputs) {
@@ -1369,7 +1778,7 @@ void DrawMenu() {
         const char* tab_names[kTabCount] = {L("Imagem", "Display"),   L("Desempenho", "Performance"),
                                             L("Grama", "Grass"),       L("Som", "Sound"),
                                             L("Controles", "Controls"), L("Jogo", "Game"),
-                                            "Debug"};
+                                            L("Troféus", "Trophies"), "Debug"};
         const float cap_h = 28.0f * u;
         const char* prev_key = menu_pad ? (xbox ? "LB" : "L1") : "Q";
         const char* next_key = menu_pad ? (xbox ? "RB" : "R1") : "E";
@@ -1457,7 +1866,18 @@ void DrawMenu() {
         // Label, its key and the ◆ of a setting read at start.
         const ImU32 label_col = !enabled ? Pal::Grey : on ? Pal::GoldBright : Pal::Sand;
         float lx = ra.x + 20.0f * u;
-        const float marks_w = (item.hotkey.empty() ? 0.0f : 52.0f * u) + (item.restart ? 24.0f * u : 0.0f);
+        // sotc: a trophy's picture, square, left of its label.
+        const float side = std::floor(row_h - 6.0f * u);
+        ImTextureRef icon_ref;
+        ImVec2 uv0, uv1;
+        if (TrophyIcon(item.icon, int(side), icon_ref, uv0, uv1)) {
+            d->AddImage(icon_ref, ImVec2(lx - 8.0f * u, y + 3.0f * u),
+                        ImVec2(lx - 8.0f * u + side, y + 3.0f * u + side), uv0, uv1,
+                        item.icon_dim ? IM_COL32(150, 150, 150, 180) : IM_COL32_WHITE);
+            lx += side + 4.0f * u;
+        }
+        const float marks_w = (item.hotkey.empty() ? 0.0f : 52.0f * u) + (item.restart ? 24.0f * u : 0.0f) +
+                              (lx - (ra.x + 20.0f * u));
         const std::string label = Fit(label_px, item.label, label_w - 28.0f * u - marks_w);
         const ImVec2 ls = MeasureText(label_px, label.c_str());
         PutText(d, label_px, ImVec2(lx, y + (row_h - ls.y) * 0.5f), label_col, label.c_str());
@@ -1522,7 +1942,7 @@ void DrawMenu() {
                     text.c_str());
             const float apx = 14.0f * u;
             const ImVec2 as = MeasureText(apx, "◀");
-            if (!item.action) {
+            if (!item.action && !item.info) {
                 PutText(d, apx, ImVec2(a.x + 14.0f * u, y + (row_h - as.y) * 0.5f), arrow, "◀");
                 PutText(d, apx, ImVec2(b.x - 14.0f * u - as.x, y + (row_h - as.y) * 0.5f), arrow, "▶");
             }
@@ -1553,8 +1973,9 @@ void DrawMenu() {
         const float wrap = hw - pad * 2.0f;
         const ImVec2 title = MeasureText(title_px, item.label.c_str(), wrap);
         const ImVec2 body = MeasureText(body_px, item.help.c_str(), wrap);
-        const char* note = item.restart ? L("◆  Vale ao reiniciar o jogo", "◆  Applies when the game restarts")
-                                        : L("●  Vale na hora", "●  Applies at once");
+        const char* note = item.info      ? L("●  Somente leitura", "●  Read only")
+                           : item.restart ? L("◆  Vale ao reiniciar o jogo", "◆  Applies when the game restarts")
+                                          : L("●  Vale na hora", "●  Applies at once");
         const ImVec2 ns = MeasureText(note_px, note, wrap);
         const float hh = pad + title.y + 14.0f * u + body.y + 24.0f * u + ns.y + pad;
         const ImVec2 a(hx, area_top), b(x1, area_top + hh);
@@ -2053,6 +2474,100 @@ float FpsCounter() {
     return bottom;
 }
 
+// sotc: the trophy card, top right: the icon on the left as tall as the text; the name (bold,
+// large), the description (bold, smaller) and "Grade • unlocked/total". Slides in, fades out.
+std::string FitFont(ImFont* font, float px, const std::string& text, float width) {
+    if (font->CalcTextSizeA(px, FLT_MAX, 0.0f, text.c_str()).x <= width) {
+        return text;
+    }
+    std::string out = text;
+    while (!out.empty() && font->CalcTextSizeA(px, FLT_MAX, 0.0f, (out + "…").c_str()).x > width) {
+        out.pop_back();
+        while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80) {
+            out.pop_back(); // whole UTF-8 characters
+        }
+        if (!out.empty() && static_cast<unsigned char>(out.back()) >= 0xC0) {
+            out.pop_back();
+        }
+    }
+    return out + "…";
+}
+
+void DrawTrophyCard() {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float s = std::max(0.6f, vp->WorkSize.y / 1080.0f);
+    const long long now = NowMs();
+    const float t_in = std::clamp(float(now - card_start_ms.load(std::memory_order_relaxed)) / 280.0f, 0.0f, 1.0f);
+    const float t_out = std::clamp(float(card_until_ms.load(std::memory_order_relaxed) - now) / 450.0f, 0.0f, 1.0f);
+    const float slide = 1.0f - (1.0f - t_in) * (1.0f - t_in) * (1.0f - t_in); // ease-out
+    const float a = std::min(1.0f, t_in * 2.0f) * t_out;
+    const auto alpha = [a](int value) { return int(float(value) * a + 0.5f); };
+    ImFont* bold = font_bold ? font_bold : ImGui::GetFont();
+    ImFont* regular = font_regular ? font_regular : ImGui::GetFont();
+
+    const float pad = 16.0f * s, icon = std::floor(88.0f * s), gap = 16.0f * s, margin = 24.0f * s;
+    const float title_px = 27.0f * s, detail_px = 18.5f * s, meta_px = 17.5f * s;
+    char number[48];
+    std::snprintf(number, sizeof(number), L("nº %d", "#%d"), card.id);
+    const std::string title = card.name.empty() ? std::string(L("Troféu desbloqueado", "Trophy unlocked")) : card.name;
+    const std::string detail = !card.detail.empty() ? card.detail : card.name.empty() ? std::string(number) : std::string();
+    char count[48];
+    if (card.total > 0) {
+        std::snprintf(count, sizeof(count), "%02d/%02d", card.unlocked, card.total);
+    } else {
+        std::snprintf(count, sizeof(count), "%d", card.unlocked);
+    }
+    const char* grade = TrophyGrade(card.grade);
+    const std::string meta = *grade ? std::string(grade) + " • " + count
+                                    : std::string(L("Troféus: ", "Trophies: ")) + count;
+
+    // The text column: as wide as the name or the last line, within limits; the description wraps.
+    const float min_w = 260.0f * s, max_w = 420.0f * s;
+    float text_w = std::max(bold->CalcTextSizeA(title_px, FLT_MAX, 0.0f, title.c_str()).x,
+                            regular->CalcTextSizeA(meta_px, FLT_MAX, 0.0f, meta.c_str()).x);
+    if (!detail.empty()) {
+        text_w = std::max(text_w, std::min(bold->CalcTextSizeA(detail_px, FLT_MAX, 0.0f, detail.c_str()).x, max_w));
+    }
+    text_w = std::clamp(text_w + 2.0f * s, min_w, max_w);
+    const std::string title_fit = FitFont(bold, title_px, title, text_w);
+    const float title_h = bold->CalcTextSizeA(title_px, FLT_MAX, 0.0f, title_fit.c_str()).y;
+    const float detail_h = detail.empty() ? 0.0f : bold->CalcTextSizeA(detail_px, FLT_MAX, text_w, detail.c_str()).y;
+    const float meta_h = regular->CalcTextSizeA(meta_px, FLT_MAX, 0.0f, meta.c_str()).y;
+    const float text_h = title_h + (detail.empty() ? 0.0f : 3.0f * s + detail_h) + 6.0f * s + meta_h;
+    const float inner_h = std::max(icon, text_h);
+    ImTextureRef icon_ref;
+    ImVec2 uv0, uv1;
+    const bool has_icon = TrophyIcon(card.icon, int(icon), icon_ref, uv0, uv1);
+    const float card_w = pad + (has_icon ? icon + gap : 0.0f) + text_w + pad;
+    const float card_h = inner_h + pad * 2.0f;
+
+    const float right = vp->WorkPos.x + vp->WorkSize.x - margin;
+    const float x0 = right - card_w + (1.0f - slide) * (card_w + margin);
+    const float y0 = vp->WorkPos.y + margin;
+    ImDrawList* d = ImGui::GetForegroundDrawList();
+    d->AddRectFilled(ImVec2(x0 + 3.0f * s, y0 + 4.0f * s), ImVec2(x0 + card_w + 3.0f * s, y0 + card_h + 4.0f * s),
+                     IM_COL32(0, 0, 0, alpha(70)), 3.0f * s); // shadow
+    d->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + card_w, y0 + card_h), IM_COL32(58, 37, 40, alpha(240)), 3.0f * s);
+    d->AddRect(ImVec2(x0, y0), ImVec2(x0 + card_w, y0 + card_h), IM_COL32(255, 255, 255, alpha(16)), 3.0f * s, 0,
+               1.0f * s);
+    float tx = x0 + pad;
+    if (has_icon) {
+        const float iy = y0 + pad + (inner_h - icon) * 0.5f;
+        d->AddImage(icon_ref, ImVec2(tx, iy), ImVec2(tx + icon, iy + icon), uv0, uv1, IM_COL32(255, 255, 255, alpha(255)));
+        tx += icon + gap;
+    }
+    float ty = y0 + pad + (inner_h - text_h) * 0.5f;
+    d->AddText(bold, title_px, ImVec2(tx, ty), IM_COL32(255, 255, 255, alpha(255)), title_fit.c_str());
+    ty += title_h;
+    if (!detail.empty()) {
+        ty += 3.0f * s;
+        d->AddText(bold, detail_px, ImVec2(tx, ty), IM_COL32(242, 236, 236, alpha(255)), detail.c_str(), nullptr, text_w);
+        ty += detail_h;
+    }
+    ty += 6.0f * s;
+    d->AddText(regular, meta_px, ImVec2(tx, ty), IM_COL32(222, 212, 212, alpha(255)), meta.c_str());
+}
+
 void Toast() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
@@ -2094,8 +2609,11 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
 
     ImFontConfig font_config;
     font_config.FontDataOwnedByAtlas = false;
-    io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(bb_font_ttf),
-                                   int(bb_font_ttf_end - bb_font_ttf), 18.0f, &font_config);
+    font_regular = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(bb_font_ttf),
+                                                  int(bb_font_ttf_end - bb_font_ttf), 18.0f, &font_config);
+    // sotc: the bold face after it (the regular one stays the default font).
+    font_bold = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(bb_font_bold_ttf),
+                                               int(bb_font_bold_ttf_end - bb_font_bold_ttf), 18.0f, &font_config);
 
     const vk::Instance vk_instance = instance.GetInstance();
     ImGui_ImplVulkan_LoadFunctions(
@@ -2114,7 +2632,16 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     info.Device = instance.GetDevice();
     info.QueueFamily = instance.GetGraphicsQueueFamilyIndex();
     info.Queue = instance.GetGraphicsQueue();
-    info.DescriptorPoolSize = 16;
+    // sotc: one sampled-image descriptor per texture: the font, the save list's pictures and the
+    // trophy icons (up to 128, each in a menu and a toast size). With 16 the pool ran out while
+    // scrolling the Trophies tab and the overlay drew with invalid descriptors (garbage, 2 Dec).
+    info.DescriptorPoolSize = 512;
+    // sotc: the backend's Vulkan errors in the log (they were ignored).
+    info.CheckVkResultFn = [](VkResult result) {
+        if (result != VK_SUCCESS) {
+            std::fprintf(stderr, "Overlay: ImGui Vulkan error %d\n", int(result));
+        }
+    };
     info.MinImageCount = std::max(image_count, 2u);
     info.ImageCount = std::max(image_count, 2u);
     info.UseDynamicRendering = true;
@@ -2441,12 +2968,39 @@ bool TriggerPending() {
 
 bool Visible() {
     return initialized && (menu_open || text_entry_active || list_active || OverlayOn() ||
-                           ToastShown() || LoadingShown() || TriggerPending() ||
+                           ToastShown() || CardShown() || LoadingShown() || TriggerPending() ||
                            upscaler_label.load(std::memory_order_relaxed));
 }
 
 void SetUpscalerLabel(const char* label) {
     upscaler_label.store(label, std::memory_order_relaxed);
+}
+
+void ShowTrophy(const TrophyToastInfo& info, int duration_ms) {
+    TrophyCard c;
+    c.id = info.id;
+    c.grade = info.grade;
+    c.name = info.name;
+    c.detail = info.detail;
+    c.icon = info.icon;
+    c.unlocked = info.unlocked;
+    c.total = info.total;
+    c.ms = std::clamp(duration_ms, 1000, 20000);
+    std::scoped_lock lock{trophy_mutex};
+    card_queue.push_back(std::move(c));
+    card_queued.store(int(card_queue.size()), std::memory_order_relaxed);
+}
+
+void SetTrophies(std::vector<TrophyInfo> rows, const std::string& title) {
+    std::vector<TrophyEntry> entries;
+    entries.reserve(rows.size());
+    for (TrophyInfo& r : rows) {
+        entries.push_back({r.id, r.grade, r.hidden, r.time, std::move(r.name), std::move(r.detail), std::move(r.icon)});
+    }
+    std::scoped_lock lock{trophy_mutex};
+    trophy_rows = std::move(entries);
+    trophy_title = title;
+    trophy_version.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool CapturesInput() {
@@ -2567,6 +3121,31 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent,
         toast_text = FpsModeName(fps_mode);
         toast_until_ms.store(NowMs() + 2500, std::memory_order_relaxed);
     }
+    // sotc: the next waiting trophy card once the one on screen is gone, with its sound.
+    if (card_queued.load(std::memory_order_relaxed) > 0 && !CardShown()) {
+        TrophyCard next;
+        bool have = false;
+        {
+            std::scoped_lock lock{trophy_mutex};
+            if (!card_queue.empty()) {
+                next = std::move(card_queue.front());
+                card_queue.pop_front();
+                have = true;
+            }
+            card_queued.store(int(card_queue.size()), std::memory_order_relaxed);
+        }
+        if (have) {
+            const int ms = next.ms;
+            {
+                std::scoped_lock lock{imgui_mutex};
+                card = std::move(next);
+            }
+            const long long now = NowMs();
+            card_start_ms.store(now, std::memory_order_relaxed);
+            card_until_ms.store(now + ms, std::memory_order_relaxed);
+            PlayTrophySound();
+        }
+    }
     if (!Visible()) {
         return;
     }
@@ -2658,6 +3237,9 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent,
     }
     if (ToastShown()) {
         Toast();
+    }
+    if (CardShown()) {
+        DrawTrophyCard();
     }
     if (const char* label = upscaler_label.load(std::memory_order_relaxed)) {
         UpscalerLabel(label, fps_bottom);

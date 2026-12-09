@@ -115,15 +115,18 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     // working set reached it (9.3-9.5 GB): the collector jumped straight to aggressive and
     // evicted textures still in use (16-18 FPS after an area load). SOTC_VRAM_HEADROOM_MB
     // (the launcher's "Normal" passes 4096; 0 = off) keeps that much free instead when it
-    // allows more than the percentage: 12 GB -> 66%, 16 GB -> 75%, 24 GB -> 83%; 10 GB and
-    // smaller keep the percentage.
+    // allows more than the percentage, at most 75% ("High"): 12 GB -> 66%, 16 and 24 GB -> 75%;
+    // 10 GB and smaller keep the percentage.
     static const u64 headroom = [] {
         const char* v = std::getenv("SOTC_VRAM_HEADROOM_MB");
         return (v ? std::strtoull(v, nullptr, 10) : 0ull) << 20;
     }();
     u64 critical_cap = static_cast<u64>(device_local_memory) * gc_percent / 100;
     if (headroom != 0 && static_cast<u64>(device_local_memory) > headroom) {
-        critical_cap = std::max<u64>(critical_cap, static_cast<u64>(device_local_memory) - headroom);
+        // Never past the launcher's "High" (75%): Normal must not keep more than High.
+        critical_cap = std::min<u64>(
+            std::max<u64>(critical_cap, static_cast<u64>(device_local_memory) - headroom),
+            std::max<u64>(critical_cap, static_cast<u64>(device_local_memory) * 75 / 100));
     }
     critical_gc_memory = std::min<u64>(critical_gc_memory, critical_cap);
     pressure_gc_memory = std::min<u64>(pressure_gc_memory, critical_gc_memory);

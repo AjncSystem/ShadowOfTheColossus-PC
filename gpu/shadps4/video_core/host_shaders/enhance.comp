@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// sotc: SotC Enhance, level Light (SOTC_ENHANCE=1, Home key). A pass of the port's own on the scene
+// at the output size, after the upscaler and before the post process pass puts the HUD over it:
+//  1. adaptive sharpening: an unsharp mask on luma whose amount falls where the local contrast is
+//     already high (edges, sun-lit foliage) and in flat dark areas (noise), clamped to the 3x3
+//     neighbourhood so it adds no halo;
+//  2. gentle local contrast ("clarity") against a wider 9-tap blur of luma, faded at the black
+//     and white ends so the fog, the sky and the game's soft look keep their range;
+//  3. a light vibrance: saturation raised only on the dull colours, with the hue and luma kept.
+// Values are applied as ratios on luma, so they work on the linear and on the encoded scenes the
+// presenter hands over. Push constants: strengths (sharpen, clarity, vibrance, unused).
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform texture2D InputTexture;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D OutputTexture;
+layout(set = 0, binding = 2) uniform sampler InputSampler;
+
+layout(push_constant) uniform Params {
+    vec4 strength; // x sharpen, y clarity, z vibrance
+    ivec2 size;
+} params;
+
+const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
+
+vec3 Fetch(ivec2 p) {
+    p = clamp(p, ivec2(0), params.size - 1);
+    return texelFetch(sampler2D(InputTexture, InputSampler), p, 0).rgb;
+}
+
+float Luma(vec3 c) {
+    return dot(c, kLuma);
+}
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, params.size))) {
+        return;
+    }
+    const vec3 c = Fetch(p);
+    const float l = Luma(c);
+
+    // 3x3 neighbourhood (cross and corners).
+    const float n = Luma(Fetch(p + ivec2(0, -1)));
+    const float s = Luma(Fetch(p + ivec2(0, 1)));
+    const float w = Luma(Fetch(p + ivec2(-1, 0)));
+    const float e = Luma(Fetch(p + ivec2(1, 0)));
+    const float nw = Luma(Fetch(p + ivec2(-1, -1)));
+    const float ne = Luma(Fetch(p + ivec2(1, -1)));
+    const float sw = Luma(Fetch(p + ivec2(-1, 1)));
+    const float se = Luma(Fetch(p + ivec2(1, 1)));
+    const float mn = min(min(min(n, s), min(w, e)), min(min(nw, ne), min(sw, se)));
+    const float mx = max(max(max(n, s), max(w, e)), max(max(nw, ne), max(sw, se)));
+    const float lo = min(mn, l);
+    const float hi = max(mx, l);
+
+    // 1. Adaptive sharpening. Local contrast relative to brightness: little sharpening where it
+    // is already high (no ringing on edges), none in the darkest flat parts (no grain).
+    const float blur3 = (n + s + w + e) * 0.15 + (nw + ne + sw + se) * 0.1; // weights sum to 1
+    const float detail = l - blur3;
+    const float contrast = (hi - lo) / max(hi, 1e-3);
+    const float adapt = clamp(1.0 - contrast * 1.6, 0.0, 1.0) * smoothstep(0.004, 0.03, hi);
+    float sharp = clamp(l + detail * params.strength.x * 2.0 * adapt, lo, hi);
+
+    // 2. Clarity: against a 9-tap blur 4 pixels wide, faded at both ends of the range.
+    float wide = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            wide += Luma(Fetch(p + ivec2(x, y) * 4));
+        }
+    }
+    wide /= 9.0;
+    const float mid = smoothstep(0.02, 0.2, sharp) * (1.0 - smoothstep(0.7, 1.0, sharp));
+    float clarity = sharp + (sharp - wide) * params.strength.y * mid;
+    clarity = max(clarity, 0.0);
+
+    // Luma change as a ratio on the colour: the hue stays.
+    vec3 outc = l > 1e-5 ? c * (clarity / l) : c + (clarity - l);
+
+    // 3. Vibrance: dull colours gain a little saturation, saturated ones none.
+    const float ol = Luma(outc);
+    const float cmax = max(max(outc.r, outc.g), outc.b);
+    const float cmin = min(min(outc.r, outc.g), outc.b);
+    const float sat = (cmax - cmin) / max(cmax, 1e-4);
+    outc = max(mix(vec3(ol), outc, 1.0 + params.strength.z * (1.0 - sat)), vec3(0.0));
+
+    imageStore(OutputTexture, p, vec4(outc, 1.0));
+}

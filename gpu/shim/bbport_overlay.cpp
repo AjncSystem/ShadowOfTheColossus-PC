@@ -407,6 +407,29 @@ void SetUpscaler(int mode) {
     SotcEvent::Log("MENU", "Upscaler: %s", mode == 0 ? "FSR 1" : "Bilinear");
 }
 
+// sotc: SotC Enhance level (enhance_pass.h): 0 off, 1 Light. Medium and Moderate are not made
+// yet, so the Home key and the menu offer Off and Light only. Applied at the next frame.
+int EnhanceLevel() {
+    const int live = SotcLive::enhance.load(std::memory_order_relaxed);
+    if (live >= 0) {
+        return live;
+    }
+    const char* v = std::getenv("SOTC_ENHANCE");
+    return v ? std::clamp(std::atoi(v), 0, 3) : 0;
+}
+constexpr int kEnhanceLevels = 2;
+const char* EnhanceName(int level) {
+    const char* names[] = {SotcUi::T("Desligado", "Off"), SotcUi::T("Leve", "Light"),
+                           SotcUi::T("Médio", "Medium"), SotcUi::T("Moderado", "Moderate")};
+    return names[std::clamp(level, 0, 3)];
+}
+void SetEnhance(int level) {
+    SotcLive::enhance.store(level, std::memory_order_relaxed);
+    const char* keys[] = {"\"0\"", "\"1\"", "\"2\"", "\"3\""};
+    SaveLauncherSetting("enhance", keys[std::clamp(level, 0, 3)]);
+    SotcEvent::Log("MENU", "SotC Enhance: %s", EnhanceName(level));
+}
+
 // sotc: RCAS sharpening 0 high, 1 medium, 2 low, 3 off (the launcher's SHARPNESS values).
 constexpr int RcasValues[] = {0, 250, 600, -2};
 void SetRcas(int mode) {
@@ -740,6 +763,15 @@ void BuildItems() {
                 },
                 [](int i) { SetRcas(i); });
     }
+    // sotc: SotC Enhance (Home key): the port's own image pass after the upscaler.
+    AddLive(kTabDisplay, L("SotC Enhance", "SotC Enhance"),
+            L("Melhoria de imagem do port, sem IA: nitidez adaptativa e um ajuste suave de contraste "
+              "e cor, sem mudar o estilo. Tecla Home. Vale na hora.",
+              "The port's own image enhancement, no AI: adaptive sharpening and a gentle contrast "
+              "and colour touch, keeping the game's look. Home key. Applies at once."),
+            Indexed({L("Desligado (padrão)", "Off (default)"), L("Leve", "Light")}),
+            [] { return std::min(EnhanceLevel(), kEnhanceLevels - 1); },
+            [](int i) { SetEnhance(i); });
     AddRestart(kTabDisplay, "dlss_sharpen", L("Nitidez do DLSS / FSR 4", "DLSS / FSR 4 sharpening"),
                L("O realce de nitidez depois do DLSS ou do FSR 4.", "The sharpening after DLSS or FSR 4."),
                Quoted({{"0", L("Alta (padrão)", "High (default)")}, {"0.5", L("Média", "Medium")},
@@ -2163,6 +2195,14 @@ bool HandleEvent(const SDL_Event& event) {
     // The new state is shown at the next frame (Render).
     if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F7 && !event.key.repeat) {
         SetFpsMode((FpsMode() + 1) % 3);
+        return true;
+    }
+    // sotc: Home switches SotC Enhance (off -> Light; Medium and Moderate later), at once.
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_HOME && !event.key.repeat) {
+        const int level = (EnhanceLevel() + 1) % kEnhanceLevels;
+        SetEnhance(level);
+        toast_text = std::string("SotC Enhance: ") + EnhanceName(level);
+        toast_until_ms.store(NowMs() + 2500, std::memory_order_relaxed);
         return true;
     }
     // sotc: F6 switches uncapped flip pacing: the game's own rate or the vblank grid

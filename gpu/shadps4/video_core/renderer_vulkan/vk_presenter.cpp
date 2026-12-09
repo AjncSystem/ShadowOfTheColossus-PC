@@ -533,6 +533,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
 
     fsr_pass.Create(device, instance.GetAllocator(), num_images);
     fsr_pass_hudless.Create(device, instance.GetAllocator(), num_images);
+    enhance_pass.Create(device, instance.GetAllocator(), num_images);
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
     if (swapchain.GetHDR() && EmulatorSettings.IsSdrToHdr()) {
         // sotc: SOTC_HDR_PAPER (nits of SDR white, default 200) and SOTC_HDR_GAIN (extra
@@ -907,6 +908,10 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         } else if (sharpness >= 0.0f) {
             scene = fsr_pass.Sharpen(cmdbuf, scene, {frame->width, frame->height}, sharpness);
         }
+        // sotc: SotC Enhance on the scene at the output size, before the HUD goes over it.
+        if (scene_size.width == frame->width && scene_size.height == frame->height) {
+            scene = enhance_pass.Render(cmdbuf, scene, scene_size, HostPasses::EnhancePass::Level());
+        }
         pp_settings.srgb_input = 0;
         pp_settings.ui = 1;
         if (!Dlssg::Vignette(pp_settings.vignette.data())) {
@@ -941,6 +946,13 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         // the post process pass still sRGB encoded and has to be decoded there instead.
         pp_settings.srgb_input =
             attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
+        // sotc: SotC Enhance after FSR 1 (only when it scaled to the output: the game image is
+        // in the game's own format otherwise, and a still sRGB-encoded 10-bit buffer is left as
+        // it is). The HUD is in this frame here, so it gets the pass too.
+        if (DebugState.is_using_fsr && !pp_settings.srgb_input) {
+            image_view = enhance_pass.Render(cmdbuf, image_view, {frame->width, frame->height},
+                                             HostPasses::EnhancePass::Level());
+        }
         pp_settings.ui = 0;
         pp_settings.vignette = {};
         pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);

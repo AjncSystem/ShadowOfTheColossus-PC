@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// sotc: SotC Enhance, see enhance_pass.h and host_shaders/enhance.comp.
+
+#include <algorithm>
+#include <cstdlib>
+
+#include "common/assert.h"
+#include "video_core/host_shaders/enhance_comp.h"
+#include "video_core/renderer_vulkan/host_passes/enhance_pass.h"
+#include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/sotc_live.h"
+
+namespace Vulkan::HostPasses {
+
+namespace {
+struct EnhanceConstants {
+    float strength[4];
+    s32 size[2];
+};
+
+// Light: tuned to stay close to the game's look (8 Dec 2026). SOTC_ENHANCE_SHARPEN,
+// SOTC_ENHANCE_CLARITY and SOTC_ENHANCE_VIBRANCE override them for tests.
+float EnvFloat(const char* name, float fallback) {
+    const char* v = std::getenv(name);
+    return v && *v ? static_cast<float>(std::atof(v)) : fallback;
+}
+} // namespace
+
+int EnhancePass::Level() {
+    static const int env_level = [] {
+        const char* v = std::getenv("SOTC_ENHANCE");
+        return v ? std::clamp(std::atoi(v), 0, 3) : 0;
+    }();
+    const int live = SotcLive::enhance.load(std::memory_order_relaxed);
+    return live >= 0 ? live : env_level;
+}
+
+void EnhancePass::Create(vk::Device device, VmaAllocator allocator, u32 num_images) {
+    this->device = device;
+    sampler = Check<"create enhance sampler">(device.createSamplerUnique(vk::SamplerCreateInfo{
+        .magFilter = vk::Filter::eNearest,
+        .minFilter = vk::Filter::eNearest,
+        .mipmapMode = vk::SamplerMipmapMode::eNearest,
+        .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeW = vk::SamplerAddressMode::eClampToEdge,
+        .maxAnisotropy = 1.0f,
+    }));
+    const std::array<vk::DescriptorSetLayoutBinding, 3> bindings{{
+        {.binding = 0,
+         .descriptorType = vk::DescriptorType::eSampledImage,
+         .descriptorCount = 1,
+         .stageFlags = vk::ShaderStageFlagBits::eCompute},
+        {.binding = 1,
+         .descriptorType = vk::DescriptorType::eStorageImage,
+         .descriptorCount = 1,
+         .stageFlags = vk::ShaderStageFlagBits::eCompute},
+        {.binding = 2,
+         .descriptorType = vk::DescriptorType::eSampler,
+         .descriptorCount = 1,
+         .stageFlags = vk::ShaderStageFlagBits::eCompute,
+         .pImmutableSamplers = &sampler.get()},
+    }};
+    descriptor_set_layout =
+        Check<"create enhance descriptor set layout">(device.createDescriptorSetLayoutUnique({
+            .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptor,
+            .bindingCount = bindings.size(),
+            .pBindings = bindings.data(),
+        }));
+    const vk::PushConstantRange push{
+        .stageFlags = vk::ShaderStageFlagBits::eCompute,
+        .offset = 0,
+        .size = sizeof(EnhanceConstants),
+    };
+    pipeline_layout = Check<"enhance pipeline layout">(device.createPipelineLayoutUnique({
+        .setLayoutCount = 1,
+        .pSetLayouts = &descriptor_set_layout.get(),
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &push,
+    }));
+    const auto module = CompileSPV(ENHANCE_COMP, device);
+    ASSERT(module);
+    SetObjectName(device, module, "enhance.comp");
+    pipeline = Check<"enhance compute pipeline">(device.createComputePipelineUnique(
+        {}, vk::ComputePipelineCreateInfo{
+                .stage{.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"},
+                .layout = pipeline_layout.get(),
+            }));
+    device.destroyShaderModule(module);
+
+    imgs.resize(num_images);
+    for (auto& img : imgs) {
+        img.image = VideoCore::UniqueImage(device, allocator);
+    }
+}
+
+void EnhancePass::CreateImage(Img& img) {
+    img.dirty = false;
+    img.view.reset();
+    img.image.Destroy();
+    img.image.Create(vk::ImageCreateInfo{
+        .imageType = vk::ImageType::e2D,
+        .format = vk::Format::eR16G16B16A16Sfloat,
+        .extent{.width = cur_size.width, .height = cur_size.height, .depth = 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = vk::SampleCountFlagBits::e1,
+        .usage = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eSampled |
+                 vk::ImageUsageFlagBits::eStorage,
+        .initialLayout = vk::ImageLayout::eUndefined,
+    });
+    SetObjectName(device, static_cast<vk::Image>(img.image), "SotC Enhance Image");
+    img.view = Check<"create enhance image view">(device.createImageViewUnique({
+        .image = img.image,
+        .viewType = vk::ImageViewType::e2D,
+        .format = vk::Format::eR16G16B16A16Sfloat,
+        .subresourceRange{
+            .aspectMask = vk::ImageAspectFlagBits::eColor, .levelCount = 1, .layerCount = 1},
+    }));
+}
+
+vk::ImageView EnhancePass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input, vk::Extent2D size,
+                                  int level) {
+    if (level <= 0 || !input || imgs.empty() || size.width == 0 || size.height == 0) {
+        return input;
+    }
+    if (size != cur_size) {
+        cur_size = size;
+        for (auto& img : imgs) {
+            img.dirty = true;
+        }
+    }
+    auto& img = imgs[cur_image];
+    cur_image = (cur_image + 1) % imgs.size();
+    if (img.dirty) {
+        CreateImage(img);
+    }
+
+    const vk::ImageSubresourceRange range{
+        .aspectMask = vk::ImageAspectFlagBits::eColor, .levelCount = 1, .layerCount = 1};
+    const auto barrier = [&](vk::ImageLayout from, vk::ImageLayout to, vk::PipelineStageFlags2 src,
+                             vk::AccessFlags2 src_access, vk::PipelineStageFlags2 dst,
+                             vk::AccessFlags2 dst_access) {
+        const vk::ImageMemoryBarrier2 b{
+            .srcStageMask = src,
+            .srcAccessMask = src_access,
+            .dstStageMask = dst,
+            .dstAccessMask = dst_access,
+            .oldLayout = from,
+            .newLayout = to,
+            .image = img.image,
+            .subresourceRange = range,
+        };
+        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
+    };
+    barrier(vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
+            vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eShaderRead,
+            vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite);
+
+    // The input was written by the upscaler (compute or DLSS) just before.
+    const vk::MemoryBarrier2 input_ready{
+        .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead,
+    };
+    cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &input_ready});
+
+    static const float sharpen = EnvFloat("SOTC_ENHANCE_SHARPEN", 0.45f);
+    static const float clarity = EnvFloat("SOTC_ENHANCE_CLARITY", 0.18f);
+    static const float vibrance = EnvFloat("SOTC_ENHANCE_VIBRANCE", 0.10f);
+    EnhanceConstants consts{{sharpen, clarity, vibrance, 0.0f},
+                            {static_cast<s32>(size.width), static_cast<s32>(size.height)}};
+
+    const std::array<vk::DescriptorImageInfo, 3> info{{
+        {.imageView = input, .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal},
+        {.imageView = img.view.get(), .imageLayout = vk::ImageLayout::eGeneral},
+        {.sampler = sampler.get()},
+    }};
+    const std::array<vk::WriteDescriptorSet, 3> writes{{
+        {.dstBinding = 0,
+         .descriptorCount = 1,
+         .descriptorType = vk::DescriptorType::eSampledImage,
+         .pImageInfo = &info[0]},
+        {.dstBinding = 1,
+         .descriptorCount = 1,
+         .descriptorType = vk::DescriptorType::eStorageImage,
+         .pImageInfo = &info[1]},
+        {.dstBinding = 2,
+         .descriptorCount = 1,
+         .descriptorType = vk::DescriptorType::eSampler,
+         .pImageInfo = &info[2]},
+    }};
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline.get());
+    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, pipeline_layout.get(), 0, writes);
+    cmdbuf.pushConstants(pipeline_layout.get(), vk::ShaderStageFlagBits::eCompute, 0,
+                         sizeof(consts), &consts);
+    cmdbuf.dispatch((size.width + 15) / 16, (size.height + 15) / 16, 1);
+
+    barrier(vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+            vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite,
+            vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eShaderRead);
+    return img.view.get();
+}
+
+} // namespace Vulkan::HostPasses

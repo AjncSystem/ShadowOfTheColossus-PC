@@ -9,6 +9,7 @@
 #include "core/emulator_settings.h"
 #include "core/libraries/videoout/buffer.h"
 #include <imgui.h> // sotc port: ImTextureID only
+#include "video_core/renderer_vulkan/host_passes/enhance_pass.h"
 #include "video_core/renderer_vulkan/host_passes/fsr_pass.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -136,6 +137,7 @@ private:
     /// fsr_pass's ring holds the game frame's.
     HostPasses::FsrPass fsr_pass_hudless;
     HostPasses::FsrPass::Settings fsr_settings{};
+    HostPasses::EnhancePass enhance_pass; // sotc: SotC Enhance (Home key)
     HostPasses::PostProcessingPass::Settings pp_settings{};
     HostPasses::PostProcessingPass pp_pass;
     AmdGpu::Liverpool* liverpool;

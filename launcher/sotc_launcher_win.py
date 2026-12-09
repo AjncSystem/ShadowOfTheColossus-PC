@@ -76,7 +76,7 @@ def settings_file():
 from sotc_modes import GAMES  # noqa: E402
 GAME_ID = 'CUSA08809'
 SYS_MODULES = ('libSceUlt.sprx', 'libSceNgs2.sprx')
-VERSION = '0.79.1'
+VERSION = '0.80'
 # sotc: the port version whose shader translation the cache holds (clear_shader_cache_after_update).
 # Raise it to the new VERSION in a release that changes how shaders are translated or stored
 # (shader_recompiler/, the SPIR-V emitters, vk_pipeline_serialization.cpp versions, cache_storage
@@ -219,7 +219,7 @@ APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), '
                 'user_dir': '', 'af16': True, 'textures': 'high', 'hdr': False, 'window_icon_file': '', 'fps60': False, 'fps_mode': '30', 'fps_dynamic': True, 'button_icons': 'ps', 'fullscreen': False,
                 'present_mode': 'Mailbox', 'language': '', 'player_name': '', 'show_fps': False,
                 'readbacks': '', 'extra_env': '', 'debug_menu': False, 'debug_watch': False, 'rb_hot': True, 'skip_logos': True, 'skip_film': False, 'close_on_play': False, 'gamepad': '', 'rumble': True,
-                'output_res': '1920x1080', 'upscaler': 'fsr1', 'sharpness': '250', 'mouse': True,
+                'output_res': '1920x1080', 'upscaler': 'fsr1', 'sharpness': '250', 'enhance': '0', 'mouse': True,
                 'mouse_sens': '1.0', 'mouse_invert': False, 'neo': False, 'fx_vignette': True,
                 'fx_fog': True, 'fx_ssao': True, 'fx_motionblur': False, 'engine_cvars': '', 'perf_culling': True,
                 'perf_record_thread': True, 'perf_dma': True, 'gpu_submit': 'auto', 'vram_use': 'normal', 'vram_profile': 'auto', 'gpu_vram_mb': 0, 'volume': '100', 'shadow_reuse': '0', 'grass_shadows': '2', 'grass_distance': '1', 'grass_height': '1', 'weed_distance': '1', 'weed_height': '1', 'grass_fade': '1', 'grass_detail': '1', 'library_dirs': [], 'keys': {},
@@ -474,6 +474,9 @@ DLSS_UI_SHARPNESS = [('3', ('Alta (padrão)', 'High (default)')), ('1.5', ('Méd
 DLSS_SKY_SHARPNESS = [('2', ('Alta (padrão)', 'High (default)')), ('1', ('Média', 'Medium')), ('0', ('Desligada', 'Off'))]
 SHARPNESS = [('0', ('Alta', 'High')), ('250', ('Média (padrão)', 'Medium (default)')), ('600', ('Baixa', 'Low')),
              ('off', ('Desligada', 'Off'))]
+# sotc: SotC Enhance (enhance_pass.h): the same effect at three strengths.
+ENHANCE = [('0', ('Desligado (padrão)', 'Off (default)')), ('1', ('Leve', 'Light')),
+           ('2', ('Suave', 'Soft')), ('3', ('Agressivo', 'Aggressive'))]
 MOUSE_SENS = [('0.5', ('0,5 (lenta)', '0.5 (slow)')), ('0.75', ('0,75', '0.75')), ('1.0', ('1,0 (padrão)', '1.0 (default)')),
               ('1.5', ('1,5', '1.5')), ('2.0', ('2,0 (rápida)', '2.0 (fast)'))]
 PRESENT_MODES = [('Mailbox', ('Mailbox (baixa latência, sem cortes)', 'Mailbox (low latency, no tearing)')),
@@ -1060,6 +1063,9 @@ def game_environment(s):
     if light and vram_use in ('high', 'max'):
         vram_use = 'normal'  # sotc: "High"/"Maximum" (Extreme mode) hold more than such a card has
     env['SOTC_VRAM_GC_PERCENT'], env['SOTC_ARENA_EVICT_MB'] = VRAM_LIMITS.get(vram_use, VRAM_LIMITS['normal'])
+    if vram_use not in ('low', 'high', 'max'):
+        # sotc (#525): "Normal" keeps 4 GB free instead of 40% on cards over 10 GB (texture_cache.cpp).
+        env.setdefault('SOTC_VRAM_HEADROOM_MB', '4096')
     if light:
         env.setdefault('SOTC_STAGING_KEEP_VRAM_MB', '0')
     env['SOTC_VOLUME'] = str(s.get('volume') or '100')
@@ -1135,7 +1141,12 @@ def game_environment(s):
         # sotc: 0.77 (T48): textures in several backing runs (the game's pool maps them 64 KiB at
         # a time) or across two import chunks are gathered by the GPU instead of copied by the
         # CPU (~13 GB a session; user's route 17 Nov: area entry 7-9 frames over 50 ms -> 1).
-        env.setdefault('SOTC_TEX_GATHER', '1')
+        # sotc (0.80, #488 #504 #526): OFF by default again. The GPU reads those pages when it
+        # runs, not when the draw is recorded; in some sessions the game had reused them by then
+        # and grey/white rectangles were drawn over the sky, dust and particles (RTX 30/40/50,
+        # RX 9060 XT; only on 24 GB+ PCs, where this runs). SOTC_TEX_GATHER=0 cleared them for
+        # the reporters. SOTC_TEX_GATHER=1 turns it back on.
+        env.setdefault('SOTC_TEX_GATHER', '0')
     # sotc: "Maximum" in PS4 Pro mode exhausted the game's page pool within minutes at the Shrine
     # (0x1a371, 22 Oct) until tabnul's page allocator fix (PR #288, sotc_modes.py POOL_FIX): an
     # hour without a crash with it (26 Oct). Experimental there; SOTC_MAX_IN_PRO=0 brings back High.
@@ -1181,6 +1192,8 @@ def game_environment(s):
     else:
         env['BB_RCAS'] = '1'
         env['BB_RCAS_ATTENUATION'] = str(s.get('sharpness') or '250')
+    # sotc: SotC Enhance, the port's own image pass after the upscaler (Home in game).
+    env['SOTC_ENHANCE'] = str(s.get('enhance') or '0')
     env['SOTC_MOUSE'] = '1' if s.get('mouse', True) else '0'
     env['SOTC_MOUSE_SENS'] = str(s.get('mouse_sens') or '1.0')
     env['SOTC_MOUSE_INVERT'] = '1' if s.get('mouse_invert') else '0'
@@ -2046,6 +2059,11 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.row(f, _('Upscaler', 'Upscaler'), self.choice(f, 'upscaler', UPSCALERS),
                  _('FSR 1 amplia com bordas nítidas (quando o jogo renderiza menor que a saída).', 'FSR 1 upscales with sharp edges (when the game renders smaller than the output).'))
         self.row(f, _('Nitidez (RCAS)', 'Sharpening (RCAS)'), self.choice(f, 'sharpness', SHARPNESS))
+        self.row(f, 'SotC Enhance', self.choice(f, 'enhance', ENHANCE),
+                 _('Melhoria de imagem do port, sem IA: nitidez adaptativa e ajuste de contraste e cor, em três '
+                   'intensidades (Leve, Suave, Agressivo). A tecla Home troca no jogo.',
+                   "The port's own image enhancement, no AI: adaptive sharpening and a contrast and colour touch, "
+                   "at three strengths (Light, Soft, Aggressive). The Home key switches it in game."))
         self.section(f, _('NVIDIA DLSS e AMD FSR 4', 'NVIDIA DLSS and AMD FSR 4'))
         self.note(f, _('Com o upscaler DLSS (placas RTX) ou AMD FSR 4.1: o jogo renderiza menor e o upscaler amplia '
                        'com detalhe reconstruído dos quadros anteriores. O FSR 4.1 (inteligência artificial) roda nas '
@@ -3706,7 +3724,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
 
     # Settings the in-game menu (F1) may have changed: it writes them to the settings file, the ones
     # read at start for the next start (bbport_overlay.cpp BuildItems).
-    LIVE_KEYS = ('fps_mode', 'framegen', 'textures', 'shadow_reuse', 'volume', 'upscaler', 'sharpness', 'rumble',
+    LIVE_KEYS = ('fps_mode', 'framegen', 'textures', 'shadow_reuse', 'volume', 'upscaler', 'sharpness', 'enhance', 'rumble',
                  'fullscreen', 'show_fps', 'output_res', 'dlss_mode', 'dlss_sharpen', 'neo', 'hdr', 'af16',
                  'present_mode', 'fx_fog', 'fx_vignette', 'fx_ssao', 'fx_motionblur', 'fps_dynamic', 'fg_mult',
                  'fg_hudless', 'vram_use', 'grass_detail', 'grass_distance', 'grass_height', 'weed_distance',
@@ -3846,7 +3864,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         question = _('Há uma versão nova: v{new} (você tem v{cur}).\n\n{notes}\n\n',
                      'A new version is available: v{new} (you have v{cur}).\n\n{notes}\n\n').format(
             new=release['version'], cur=VERSION, notes=notes)
-        if not FROZEN:  # running from the sources: nothing to replace, show the release
+        if not sotc_update.can_update():  # running from the sources: nothing to replace, show the release
             if self.messagebox.askyesno('Shadow of the Colossus', question + _('Abrir a página?', 'Open the page?')):
                 open_external(release['page'])
             return

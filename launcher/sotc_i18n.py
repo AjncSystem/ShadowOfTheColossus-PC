@@ -6,6 +6,11 @@ key list with tools/launcher_i18n_extract.py after changing texts."""
 TRANSLATIONS = {
     'es': {
         "Tamanho da janela": "Tamaño de la ventana",
+        "Desligado (padrão)": "Desactivado (predeterminado)",
+        "Leve": "Ligero",
+        "Suave": "Suave",
+        "Agressivo": "Agresivo",
+        "Melhoria de imagem do port, sem IA: nitidez adaptativa e ajuste de contraste e cor, em três intensidades (Leve, Suave, Agressivo). A tecla Home troca no jogo.": "Mejora de imagen propia del port, sin IA: nitidez adaptativa y ajuste de contraste y color, en tres intensidades (Ligero, Suave, Agresivo). La tecla Inicio lo cambia en el juego.",
         "Espaço / Space": "✕",
         "1 / 3": "L1 / R1",
         "R / F": "L2 / R2",
@@ -233,6 +238,11 @@ TRANSLATIONS = {
     },
     'zh': {
         "Tamanho da janela": "窗口大小",
+        "Desligado (padrão)": "关闭（默认）",
+        "Leve": "轻度",
+        "Suave": "柔和",
+        "Agressivo": "强烈",
+        "Melhoria de imagem do port, sem IA: nitidez adaptativa e ajuste de contraste e cor, em três intensidades (Leve, Suave, Agressivo). A tecla Home troca no jogo.": "移植版自带的画面增强，不使用 AI：自适应锐化以及对比度和色彩调整，分三种强度（轻度、柔和、强烈）。游戏中按 Home 键切换。",
         "Espaço / Space": "✕",
         "1 / 3": "L1 / R1",
         "R / F": "L2 / R2",
@@ -460,6 +470,11 @@ TRANSLATIONS = {
     },
     'ko': {
         "Tamanho da janela": "창 크기",
+        "Desligado (padrão)": "끔 (기본값)",
+        "Leve": "가볍게",
+        "Suave": "부드럽게",
+        "Agressivo": "강하게",
+        "Melhoria de imagem do port, sem IA: nitidez adaptativa e ajuste de contraste e cor, em três intensidades (Leve, Suave, Agressivo). A tecla Home troca no jogo.": "AI 없이 포트 자체의 화질 향상: 적응형 선명화와 대비·색 보정, 세 가지 강도(가볍게, 부드럽게, 강하게). 게임 중 Home 키로 전환합니다.",
         "Espaço / Space": "✕",
         "1 / 3": "L1 / R1",
         "R / F": "L2 / R2",
@@ -687,6 +702,11 @@ TRANSLATIONS = {
     },
     'ru': {
         "Tamanho da janela": "Размер окна",
+        "Desligado (padrão)": "Выкл. (по умолчанию)",
+        "Leve": "Лёгкий",
+        "Suave": "Мягкий",
+        "Agressivo": "Агрессивный",
+        "Melhoria de imagem do port, sem IA: nitidez adaptativa e ajuste de contraste e cor, em três intensidades (Leve, Suave, Agressivo). A tecla Home troca no jogo.": "Собственное улучшение изображения порта, без ИИ: адаптивная резкость и коррекция контраста и цвета, три уровня (лёгкий, мягкий, агрессивный). Клавиша Home переключает его в игре.",
         "Espaço / Space": "✕",
         "1 / 3": "L1 / R1",
         "R / F": "L2 / R2",

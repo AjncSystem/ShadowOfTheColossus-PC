@@ -1,8 +1,8 @@
-# Shadow of the Colossus — PC native port · v0.79.1
+# Shadow of the Colossus — PC native port · v0.80
 
 <a href="https://recomplauncher.com/game/shadowofthecolossus-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-[Download](../../releases/latest) · [Linux](#linux) · [Changelog](CHANGELOG.md) · [How it works](#how-the-port-works) · [What was fixed and how](#technical-reference-what-was-fixed-and-how) · [Building](#building)
+[Download](../../releases/latest) · [Linux](#linux) · [Changelog](CHANGELOG.md) · [How it works](#how-the-port-works) · [What was fixed and how](#technical-reference-what-was-fixed-and-how) · [SotC Enhance](#-sotc-enhance-press-home-in-game-new-in-v080) · [Trophies](#-trophies-new-in-v080) · [Building](#building)
 
 > [!CAUTION]
 > ⚠️ **No game or Sony files are included.** You need your own game dump. Since v0.75 the sound
@@ -28,7 +28,7 @@ game needs, in the style of [bloodborne_pc](https://github.com/Supermedo/bloodbo
 |---|---|
 | **Platforms** | Windows 10/11 64-bit · Linux x86-64 (AppImage, glibc 2.38+) |
 | **GPU** | Vulkan 1.3 (NVIDIA, AMD, Intel). DLSS / DLSS-G on NVIDIA RTX; FSR 4.1 on Radeon RX 6000+ (FSR 3.1 elsewhere); FSR 1 and FSR 3 frame generation on any GPU |
-| **CPU** | x86-64 with AVX. BMI1 / LZCNT / MOVBE are emulated when missing (Sandy/Ivy Bridge); SSE4a is emulated on Intel |
+| **CPU** | x86-64 with AVX. BMI1 / LZCNT / MOVBE are emulated when missing (Sandy/Ivy Bridge), on Windows and on Linux. SSE4a is emulated on Intel |
 | **Frame rate** | 30 FPS (as on PS4), 60 FPS through the game's own Performance mode, unlimited; dynamic FPS steps for 60–240 Hz screens |
 | **Output** | 720p to 4K, 16:10, 21:9 and 32:9 without stretching, PS4 Pro mode, HDR10 (experimental) |
 | **Sound** | Built-in NGS2 mixer (no console files needed), stereo / 5.1 / 7.1, volume up to 500% with a real limiter |
@@ -58,6 +58,33 @@ game needs, in the style of [bloodborne_pc](https://github.com/Supermedo/bloodbo
 | ![F1 menu, Debug tab](docs/images/f1-debug.jpg) | |
 
 </details>
+
+### ✨ SotC Enhance: press **Home** in game (new in v0.80)
+
+The port's own image pass after the upscaler: adaptive sharpening and a gentle contrast touch that keeps the game's colours. **Home** switches it live, with no restart: **Off → Light → Soft → Aggressive → Off** (also in the F1 Display tab and the launcher). It costs about **0.07 ms a frame** on any GPU and is off by default. Each picture below is **one frame**, split into the four settings:
+
+![SotC Enhance at the Shrine of Worship: one frame split into Off, Light, Soft and Aggressive](docs/images/enhance-shrine.jpg)
+
+<details>
+<summary>More comparisons: open field, distant landscape and a close-up</summary>
+
+![SotC Enhance in the open field: Off, Light, Soft, Aggressive](docs/images/enhance-field.jpg)
+
+![SotC Enhance on a distant landscape: Off, Light, Soft, Aggressive](docs/images/enhance-landscape.jpg)
+
+| Close-up: Soft (left) and Aggressive (right) |
+|:---:|
+| ![Close-up of the Shrine's columns: Soft on the left, Aggressive on the right](docs/images/enhance-zoom-soft-aggressive.jpg) |
+
+</details>
+
+### 🏆 Trophies (new in v0.80)
+
+Trophies the game awards are recorded in `user/trophies` and announced with an on-screen card and sound. The **Trophies** tab in F1 lists **all 38 trophies from the start**, each with **what to do to earn it** (hidden ones only once earned), progress by grade, unlock dates and an All / Earned / Missing filter. Locked trophies are dimmed; earned ones show their date. The names and descriptions are written by the project; no game text is shipped.
+
+| Trophies tab (English) | Trophies tab, earned only (Portuguese) |
+|:---:|:---:|
+| ![F1 Trophies tab: progress 11/38, every trophy with how to earn it, locked ones dimmed, earned ones with their date](docs/images/trophies-all.jpg) | ![F1 Trophies tab filtered to earned trophies, in Portuguese](docs/images/trophies-earned-pt.jpg) |
 
 ---
 
@@ -101,6 +128,7 @@ Everything is saved automatically.
 | **Sound** | Volume (up to 500%), channels, subwoofer in stereo, console sound modules |
 | **Controls** | Vibration, mouse camera, sensitivity, invert Y, button icons (PlayStation / Xbox) |
 | **Game** | Menu language, game language |
+| **Trophies** | Progress by grade, all 38 trophies with how to earn each one (the project's own guide; hidden ones only once earned), unlock dates, All / Earned / Missing filter, trophy sound volume |
 | **Debug** | Bluepoint's debug menu, skip logos / intro, texture memory watch, DLSS vs FSR 1 comparison, texture capture / reload |
 
 | Key | What it does |
@@ -111,6 +139,7 @@ Everything is saved automatically.
 | **F8** | Frame generation: off → DLSS-G → FSR 3 (where available) |
 | **F10** | Performance overlay |
 | **F11** | Window / fullscreen |
+| **Home** | SotC Enhance: off → Light → Soft → Aggressive |
 
 ### Texture quality
 
@@ -181,6 +210,8 @@ Each row: the symptom players saw, the cause found, the fix, the switch that tur
 | Crash `0x564d24`, 30–40 s after loading a save | Game objects found cleared | Safety nets for those objects | — | 0.73 |
 | Silent crash in the heap guard | Heap fields read through a protected view | Read through the backing view, which is never protected | — | 0.74.2 |
 | Rare crash `0x499cc` in the game's allocator | A null link | Guard (logged when it acts) | — | 0.78 |
+| Crash `0x494ab` on horseback after hours | A free found the previous block's header cleared | Resumes on the game's own no-trim path (logged) | `SOTC_FIX_NULL_OBJECTS=0` | 0.79.2 |
+| Hitches after ~1 h on 12 GB+ cards | "Normal" video memory use started aggressive cleanup at 60% | "Normal" keeps 4 GB free, capped at High's 75% | `SOTC_VRAM_HEADROOM_MB=0` | 0.79.2 |
 | Game closed when Windows refused to create a thread | Unchecked thread creation | Survived and logged | — | 0.78 |
 | Out-of-video-memory crashes (`EnsureResident: Assertion Failed`) | Buffers in one huge allocation; idle memory never returned | 64 MB buffer chunks, idle memory given back, exact-size and system-RAM fallbacks | — | 0.58, 0.59 |
 | Crash when the driver has no memory for a buffer (RX 9070 XT, RX 7600) | No fallback | Retry without dedicated memory, then in system RAM | — | 0.78 |
@@ -212,7 +243,7 @@ Each row: the symptom players saw, the cause found, the fix, the switch that tur
 | Decals painting over objects in front of them | Missing early fragment tests | Early depth tests for SotC (`IsSotc()`, both serials) | — | C1 |
 | GPU hang ~2 min into the intro on 32-lane paths | Missing LDS barriers | Barriers on NVIDIA and sub-64 subgroups | `SOTC_AMD64_LDS=0` | 0.57, 0.60.5 |
 | Far shadows blinking | Shadow reuse redrew far cascades every other frame | Off by default (it gained no FPS) | launcher option | 0.59.1 |
-| Grey/white rectangles over the sky, dust and particles in some sessions | Under investigation; tied to the 0.78 draw-thread reuse shortcut (DrawReplay) | DrawReplay off by default | `SOTC_DRAWREPLAY=1` (on) | 0.79.1 |
+| Grey/white rectangles over the sky, dust and particles in some sessions | The GPU gathered textures from game memory when it ran, after the game had reused those pages (24 GB+ PCs) | Texture gathering off by default (DrawReplay also off since 0.79.1) | `SOTC_TEX_GATHER=1` (on) | 0.80 |
 
 ### Frame rate, pacing and stutter
 
@@ -238,6 +269,7 @@ Each row: the symptom players saw, the cause found, the fix, the switch that tur
 | AMD FSR 4.1 | Official SDK 2.4: FSR 4.1 on RX 6000+, FSR 3.1 elsewhere | 0.72 |
 | Frame generation | DLSS-G (RTX 40/50, 2x–6x on RTX 50) and FSR 3 (any GPU); HUD-less composition so text and bars stay still (`SOTC_FG_UI_COPY=0` turns the HUD copy off) | 0.58, 0.70, 0.74 |
 | HDR10 | Experimental output and the game's HDR rendering | 0.71 |
+| SotC Enhance | The port's own pass after the upscaler: adaptive sharpening and a gentle contrast touch, Light / Soft / Aggressive, live on Home (`SOTC_ENHANCE=0/1/2/3`) | 0.80 |
 | High quality textures | The game was never told which textures were in use, so it never streamed them | 0.58.1 |
 | Water | `S_WQM_B64` was ignored (flat water); a shader loop guard cut reflection rays short | 0.56, 0.0.13 |
 | Dark-area colours at high brightness | A continuous gamma curve | 0.76 |
@@ -284,6 +316,7 @@ Known crash addresses (`guest offset` in the log):
 | `0x49500` | Incomplete heap guard; speculative readbacks | 0.60.3, 0.60.6 |
 | `0x49800` | Heap guard shortcuts | 0.70 |
 | `0x499cc` | Null link in the allocator | 0.78 |
+| `0x494ab` | Heap free with a cleared previous-block link | 0.79.2 |
 | `0x564d24` | Game object found cleared | 0.73 |
 | `0xf42ce0` | Function list overwritten (Intel CPUs) | 0.76.2 |
 | `0xa469b7` | Bluepoint's debug menu left on | keep it off for normal play |
@@ -298,8 +331,8 @@ Verification modes compare a fast path with the full one on every draw:
 
 - **First start after an update** that changes the shader translation: the first load is slower
   and each area hitches once while the cache is rebuilt.
-- **Grey/white rectangles** over the sky or particles in some sessions: fixed in 0.79.1 by turning
-  DrawReplay off; if you still see them, attach `user/last_run.log` to #488.
+- **Grey/white rectangles** over the sky or particles: fixed in 0.80 (`SOTC_TEX_GATHER` off); if you
+  still see them, attach `user/last_run.log` to #488.
 - **Intel Arc**: the driver can crash in `igvk64.dll` while shaders compile (Intel's own issue,
   IGCIT #1614); a fresh install sometimes avoids it. Performance on Arc is still low.
 - **Texture quality Maximum** in PS4 Pro mode is experimental.
@@ -315,7 +348,7 @@ Linux signals in place of Windows exceptions.
 | GPU | Status |
 |---|---|
 | **AMD** | Works (tested on Fedora): the game starts and renders the intro. |
-| **NVIDIA** | **Needs testing.** |
+| **NVIDIA** | **Works** (#529): RTX 4050 Laptop, driver 620.85, 30 FPS, 60 with FSR 3 frame generation. DLSS / DLSS-G are Windows only. |
 | **Intel** | **Needs testing.** |
 
 On NVIDIA or Intel, please open an issue with the result, your GPU model, driver version and
@@ -351,6 +384,8 @@ chmod +x SotC-PC-*-linux-x86_64.AppImage
 
 | Version | Improvements and fixes |
 |---|---|
+| **0.80** | 🖼️ **Grey/white rectangles over the sky and particles fixed** (#488, #504, #526: `SOTC_TEX_GATHER` off by default). ✨ **SotC Enhance**: the port's own image pass, Light / Soft / Aggressive, switched live with **Home** (~0.07 ms). 🏆 **Trophies** (Alexatre, #520): record, on-screen card with icon and sound, F1 Trophies tab, platinum. Plus everything from 0.79.2. 🐧 AppImage self-update (#532). |
+| **0.79.2** | 🧯 **Crash on horseback after hours of play fixed** (`0x494ab`, #523). ⚡ **No more hitches after an hour of play on 12 GB+ cards** (#525: "Normal" keeps 4 GB free, never above "High"). 🐧 Linux: CPUs without BMI1/LZCNT/MOVBE supported (#528). |
 | **0.79.1** | 🖼️ **Grey/white rectangles over the sky, dust and particles fixed** (#488, #504: DrawReplay off by default again, `SOTC_DRAWREPLAY=1` turns it on). 🐧 Linux: Xbox button icons in the AppImage (#481), SOTC_PIN, FSR 3 frame generation only (#513). |
 | **0.79** | 🖼️ **Intel Arc A-series: black 3D models fixed** (#491). ⚙️ **F1 changes kept when playing through RecompLauncher** (#507). 🧰 Clear message when `boot.bin` cannot be written (#495). 📦 **Package from 149 to 95 MB** (minimal FFmpeg, no numpy). |
 | **0.78** | ⚡ **Lighter draw thread** (Lukto02, from the Lucas-blip-png fork): draws that repeat the same state no longer hash their bind key or copy the shader data every time, and descriptor reuse got its safety review. ⚡ **GPU threads on their own cores on SMT CPUs with 6+ cores** (#464, SotC-Work; Ryzen 5 5600X +6-11%). 🧯 **Running out of video memory no longer closes the game right away** (#293, Lucas-blip-png). A rare allocator crash (`0x499cc`) avoided. |

@@ -21,6 +21,7 @@
 #include "../third_party/renderdoc/renderdoc_app.h"
 #endif
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <chrono>
@@ -668,6 +669,57 @@ extern "C" int bbgpu_save_list_poll(void) {
 }
 extern "C" void bbgpu_save_list_close(void) {
     BbOverlay::CloseSaveList();
+}
+
+// sotc: trophies (runtime_trophy.c): the unlock message and the list for the menu.
+// The unlock time as local wall-clock seconds for the menu's date. On Windows (and Proton) the
+// CRT's localtime follows TZ, which a Linux value such as "America/Sao_Paulo" leaves at UTC;
+// the Win32 call uses the system's zone (Wine takes it from the host).
+static long long TrophyLocalSeconds(long long t) {
+    if (t <= 0) {
+        return t;
+    }
+#ifdef _WIN32
+    ULARGE_INTEGER u{};
+    u.QuadPart = static_cast<ULONGLONG>(t + 11644473600LL) * 10000000ULL;
+    FILETIME ft{u.LowPart, u.HighPart}, lft{};
+    SYSTEMTIME utc{}, local{};
+    if (FileTimeToSystemTime(&ft, &utc) && SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local) &&
+        SystemTimeToFileTime(&local, &lft)) {
+        ULARGE_INTEGER l{};
+        l.LowPart = lft.dwLowDateTime;
+        l.HighPart = lft.dwHighDateTime;
+        return static_cast<long long>(l.QuadPart / 10000000ULL) - 11644473600LL;
+    }
+    return t;
+#else
+    const time_t tt = static_cast<time_t>(t);
+    struct tm tm {};
+    return localtime_r(&tt, &tm) ? t + tm.tm_gmtoff : t;
+#endif
+}
+extern "C" void bbgpu_trophy_toast(const BbTrophyToast* toast, int duration_ms) {
+    if (!toast) {
+        return;
+    }
+    BbOverlay::TrophyToastInfo info;
+    info.id = toast->id;
+    info.grade = toast->grade;
+    info.name = toast->name ? toast->name : "";
+    info.detail = toast->detail ? toast->detail : "";
+    info.icon = toast->icon ? toast->icon : "";
+    info.unlocked = toast->unlocked;
+    info.total = toast->total;
+    BbOverlay::ShowTrophy(info, duration_ms);
+}
+extern "C" void bbgpu_trophy_list(const BbTrophyRow* rows, int count, const char* title) {
+    std::vector<BbOverlay::TrophyInfo> list;
+    for (int i = 0; rows && i < count; ++i) {
+        const BbTrophyRow& r = rows[i];
+        list.push_back({r.id, r.grade, r.hidden != 0, TrophyLocalSeconds(static_cast<long long>(r.unlocked_time)),
+                        r.name ? r.name : "", r.detail ? r.detail : "", r.icon ? r.icon : ""});
+    }
+    BbOverlay::SetTrophies(std::move(list), title ? title : "");
 }
 
 extern "C" int bbgpu_text_input_begin(const char* initial, const char* prompt) {

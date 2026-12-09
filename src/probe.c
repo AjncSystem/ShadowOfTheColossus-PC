@@ -53,8 +53,8 @@ int vulkan_smoke(void);
 
 static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
 /* The PS4's Jaguar CPU has BMI1/LZCNT/MOVBE and the game uses them (ANDN, BEXTR, TZCNT, ...); older
-   CPUs raise an illegal instruction or silently compute TZCNT/LZCNT wrong. sotc: on Windows the CPU
-   patches replace them (gpu/sotc/cpu_patches_bmi.inc, issue #49); elsewhere fail with a message. */
+   CPUs raise an illegal instruction or silently compute TZCNT/LZCNT wrong. sotc: the CPU patches
+   replace them (gpu/sotc/cpu_patches_bmi.inc, issue #49). */
 static int cpu_needs_bmi_emulation;
 static void require_cpu_features(void) {
     unsigned a, b, c, d;
@@ -76,16 +76,9 @@ static void require_cpu_features(void) {
     int lzcnt = __get_cpuid(0x80000001, &a, &b, &c, &d) && (c & 1u << 5);
     int movbe = __get_cpuid(1, &a, &b, &c, &d) && (c & 1u << 22);
     if (bmi1 && lzcnt && movbe) return;
-#ifdef _WIN32
     printf("CPU without%s%s%s: the game's uses of them are emulated\n",
            bmi1 ? "" : " BMI1", lzcnt ? "" : " LZCNT", movbe ? "" : " MOVBE");
     cpu_needs_bmi_emulation = 1;
-#else
-    char msg[160];
-    snprintf(msg, sizeof msg, "This CPU is not supported: it lacks%s%s%s (Intel Haswell / AMD Zen or newer is required).",
-             bmi1 ? "" : " BMI1", lzcnt ? "" : " LZCNT", movbe ? "" : " MOVBE");
-    fail(msg);
-#endif
 }
 static uint64_t read64(FILE *f) {
     unsigned char b[8];
@@ -257,7 +250,7 @@ static int prefer_native(const char *name, int bound) {
  *                        ending, 5 Nov.
  * Returns the image offset to resume at, 0 for any other fault. SOTC_FIX_NULL_OBJECTS=0 (or
  * SOTC_FIX_564D24=0) off. */
-static uintptr_t null_object_resume(uintptr_t at, uint64_t rax, uint64_t rcx, uint64_t r12, uint64_t r14) {
+static uintptr_t null_object_resume(uintptr_t at, uint64_t rax, uint64_t rcx, uint64_t rsi, uint64_t r12, uint64_t r14) {
     static int fix=-1;
     if (fix<0) {
         const char *v=getenv("SOTC_FIX_NULL_OBJECTS"), *w=getenv("SOTC_FIX_564D24");
@@ -277,6 +270,13 @@ static uintptr_t null_object_resume(uintptr_t at, uint64_t rax, uint64_t rcx, ui
      * normal path does). Logged below like the others, so the heap damage behind it stays visible
      * (SotC-Work, PR #464). */
     else if (rax==0 && rcx==0 && at==0x499cc) resume=0x499e0;
+    /* 0x494ab: the heap free (ends at 0x4954d), after joining the freed block with its free
+     * neighbours (0x495e0), reads the joined block's previous-block link (rsi = [rbx]) to see
+     * whether the heap's trailing pages can be returned; the link was zero (the header of the free
+     * block before it had been cleared). Issue #523, 2 Dec, 2 h 10 min on horseback (RTX 5070 Ti,
+     * heap guard on). Resumes at 0x49512, the path where nothing is returned: the block is still
+     * put in its free list, only the page trim is skipped. Same heap damage as 0x499cc. */
+    else if (rsi==0 && at==0x494ab) resume=0x49512;
     else resume=0;
     if (resume) {
         static long skipped;
@@ -1663,7 +1663,7 @@ static LONG vectored_fault_impl(EXCEPTION_POINTERS *info) {
     if (code==EXCEPTION_SINGLE_STEP && helper_single_step(info)) { fault_path=2; return EXCEPTION_CONTINUE_EXECUTION; }
     if (code==EXCEPTION_ACCESS_VIOLATION && image) {
         CONTEXT *c=info->ContextRecord;
-        const uintptr_t resume=null_object_resume((uintptr_t)c->Rip-(uintptr_t)image,c->Rax,c->Rcx,c->R12,c->R14);
+        const uintptr_t resume=null_object_resume((uintptr_t)c->Rip-(uintptr_t)image,c->Rax,c->Rcx,c->Rsi,c->R12,c->R14);
         if (resume) {
             c->Rip=(DWORD64)(uintptr_t)(image+resume);
             fault_path=3;
@@ -2095,7 +2095,7 @@ static void fault(int sig, siginfo_t *info, void *context) {
     if (sig == SIGSEGV && image) {
         greg_t *g = ((ucontext_t *)context)->uc_mcontext.gregs;
         const uintptr_t resume = null_object_resume((uintptr_t)g[REG_RIP] - (uintptr_t)image,
-                                                    (uint64_t)g[REG_RAX], (uint64_t)g[REG_RCX],
+                                                    (uint64_t)g[REG_RAX], (uint64_t)g[REG_RCX], (uint64_t)g[REG_RSI],
                                                     (uint64_t)g[REG_R12], (uint64_t)g[REG_R14]);
         if (resume) {
             g[REG_RIP] = (greg_t)(uintptr_t)(image + resume);
@@ -2456,6 +2456,8 @@ int main(int argc, char **argv) {
             runtime_savedata_configure(id);
         char title_id[16]="";
         if (sfo_value(sfo,"TITLE_ID",title_id,sizeof(title_id),NULL)) runtime_content_title(title_id);
+        /* sotc: trophies follow the saves' title (the EU and US releases keep their own). */
+        runtime_trophy_configure(app0, id[0] ? id : title_id);
     }
     bbgpu_register_kernel();
 #ifdef _WIN32

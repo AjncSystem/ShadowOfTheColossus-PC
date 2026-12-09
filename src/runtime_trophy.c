@@ -634,35 +634,63 @@ static void exe_dir(char *out, size_t size) {
     copy_str(out, size, path);
 }
 
-/* user/trophy_list.csv (or .txt, or SOTC_TROPHY_LIST), else bin/trophy_list.csv shipped with the
- * port: a header row naming the columns (ID,
- * Tipo/Type, Nome/Name, Descricao/Description, optionally Oculto/Hidden and Icone/Icon; a
- * _PT / _EN suffix picks the game's language), then one row per trophy. Separator: , ; or tab. */
-static int load_csv_list(char *used, size_t used_size) {
-    char path[700];
-    size_t size = 0;
-    unsigned char *data = NULL;
+/* The player's own list: SOTC_TROPHY_LIST, else user/trophy_list.csv (or .txt), else a
+ * trophy_list.csv they put next to the port. NULL when there is none. */
+static unsigned char *find_user_list(char *path, size_t path_size, size_t *size) {
     const char *env = getenv("SOTC_TROPHY_LIST");
     if (env && *env) {
-        copy_str(path, sizeof(path), env);
-        data = read_file(path, &size);
-    } else {
-        static const char *const names[] = {"trophy_list.csv", "trophy_list.txt"};
-        for (int i = 0; i < 2 && !data; ++i) {
-            snprintf(path, sizeof(path), "%s/%s", runtime_file_user_dir(), names[i]);
-            data = read_file(path, &size);
-        }
-        char dir[512];
-        exe_dir(dir, sizeof(dir));
-        if (!data && dir[0]) {
-            snprintf(path, sizeof(path), "%s/trophy_list.csv", dir);
-            data = read_file(path, &size);
-        }
+        copy_str(path, path_size, env);
+        return read_file(path, size);
     }
-    if (!data) return 0;
-    copy_str(used, used_size, path);
+    unsigned char *data = NULL;
+    static const char *const names[] = {"trophy_list.csv", "trophy_list.txt"};
+    for (int i = 0; i < 2 && !data; ++i) {
+        snprintf(path, path_size, "%s/%s", runtime_file_user_dir(), names[i]);
+        data = read_file(path, size);
+    }
+    char dir[512];
+    exe_dir(dir, sizeof(dir));
+    if (!data && dir[0]) {
+        snprintf(path, path_size, "%s/trophy_list.csv", dir);
+        data = read_file(path, size);
+    }
+    return data;
+}
+
+/* The project's own guide (packaging/sotc/trophy_guide.csv: names and "how to earn it" written
+ * by the project, Portuguese and English, no text of the game): SOTC_TROPHY_GUIDE, else next to
+ * the port (bin/), else the repository's copy (out/, out/gpu-*). NULL when there is none. */
+static unsigned char *find_guide(char *path, size_t path_size, size_t *size) {
+    const char *env = getenv("SOTC_TROPHY_GUIDE");
+    if (env && *env) {
+        copy_str(path, path_size, env);
+        return read_file(path, size);
+    }
+    char dir[512];
+    exe_dir(dir, sizeof(dir));
+    if (!dir[0]) return NULL;
+    static const char *const places[] = {"%s/trophy_guide.csv", "%s/../packaging/sotc/trophy_guide.csv",
+                                         "%s/../../packaging/sotc/trophy_guide.csv"};
+    for (int i = 0; i < 3; ++i) {
+        snprintf(path, path_size, places[i], dir);
+        unsigned char *data = read_file(path, size);
+        if (data) return data;
+    }
+    return NULL;
+}
+
+/* A trophy list (the player's or the guide): lines starting with # are notes, then a header row
+ * naming the columns (ID, Tipo/Type, Nome/Name, Descricao/Description, optionally Oculto/Hidden
+ * and Icone/Icon; a _PT / _EN suffix picks the language `want`), then one row per trophy.
+ * Separator: , ; or tab. Takes data (freed here). Returns the trophies read, -1 without the ID
+ * and Name columns. */
+static int load_csv_data(unsigned char *data, const char *want) {
     const char *p = (const char *)data;
     if (!strncmp(p, "\xef\xbb\xbf", 3)) p += 3; /* UTF-8 BOM */
+    while (*p == '#' || *p == '\r' || *p == '\n') { /* notes and blank lines before the header */
+        const char *next = strpbrk(p, "\r\n");
+        p = next ? next + 1 : p + strlen(p);
+    }
     const char *line_end = strpbrk(p, "\r\n");
     const size_t header_len = line_end ? (size_t)(line_end - p) : strlen(p);
     int commas = 0, semis = 0, tabs = 0;
@@ -679,7 +707,6 @@ static int load_csv_list(char *used, size_t used_size) {
     static const char *const detail_names[] = {"descri", "detail", "detalhe", NULL};
     static const char *const hidden_names[] = {"oculto", "hidden", "secreto", "secret", NULL};
     static const char *const icon_names[] = {"icone", "\xc3\xad" "cone", "icon", "imagem", "image", NULL};
-    const char *want = language_suffix();
     enum { kId, kGrade, kName, kDetail, kHidden, kIcon, kColumns };
     const char *const *wanted[kColumns] = {id_names, grade_names, name_names, detail_names, hidden_names, icon_names};
     int column[kColumns], best[kColumns];
@@ -755,7 +782,15 @@ static void load_definitions(void) {
         const int icons = extract_icons(trp, size);
         if (icons) sotc_event("TROPHY", SOTC_T("%d ícones de troféus", "%d trophy icons"), icons);
     }
-    if (have_key) {
+    /* 1. The player's own list wins over everything. */
+    char list[700];
+    size_t list_size = 0;
+    unsigned char *user_list = find_user_list(list, sizeof(list), &list_size);
+    const int from_list = user_list ? load_csv_data(user_list, language_suffix()) : 0;
+    if (from_list < 0)
+        sotc_event("TROPHY", SOTC_T("Lista de troféus sem as colunas ID e Nome: %s", "Trophy list without ID and Name columns: %s"), list);
+    /* 2. The game's own texts, with the player's trophy key. */
+    if (have_key && from_list <= 0) {
         AesKey k;
         aes_expand(&k, key);
         aes_encrypt_block(&k, comm, esfm_key);   /* CBC with a zero IV over one block */
@@ -783,6 +818,10 @@ static void load_definitions(void) {
         if (!icons)
             sotc_event("TROPHY", SOTC_T("Nenhum ícone de troféu (pasta procurada: %s)", "No trophy icons (folder searched: %s)"), dir);
     }
+    if (from_list > 0) {
+        sotc_event("TROPHY", SOTC_T("%d troféus da lista %s", "%d trophies from the list %s"), from_list, list);
+        return;
+    }
     if (def_count) {
         sotc_event("TROPHY", SOTC_T("%d troféus de %s", "%d trophies of %s"), def_count, game_title ? game_title : title);
         return;
@@ -790,15 +829,16 @@ static void load_definitions(void) {
     if (have_key)
         sotc_event("TROPHY", "%s", SOTC_T("Não deu para ler os nomes dos troféus (chave de troféus errada?)",
                                           "Could not read the trophy names (wrong trophy key?)"));
-    char list[700];
-    const int listed = load_csv_list(list, sizeof(list));
-    if (listed > 0)
-        sotc_event("TROPHY", SOTC_T("%d troféus da lista %s", "%d trophies from the list %s"), listed, list);
-    else if (listed < 0)
-        sotc_event("TROPHY", SOTC_T("Lista de troféus sem as colunas ID e Nome: %s", "Trophy list without ID and Name columns: %s"), list);
-    else if (!have_key)
-        sotc_event("TROPHY", SOTC_T("Sem chave de troféus nem lista (procurei %s/trophy_list.csv e .txt): troféus só por número",
-                                    "No trophy key nor list (looked for %s/trophy_list.csv and .txt): trophies by number only"),
+    /* 3. The project's guide, in the port's own language (Portuguese or English, like its menus). */
+    size_t guide_size = 0;
+    unsigned char *guide = find_guide(list, sizeof(list), &guide_size);
+    const int guided = guide ? load_csv_data(guide, sotc_event_pt() ? "pt" : "en") : 0;
+    if (guided > 0)
+        sotc_event("TROPHY", SOTC_T("%d troféus do guia do projeto (%s)", "%d trophies from the project's guide (%s)"),
+                   guided, list);
+    else
+        sotc_event("TROPHY", SOTC_T("Sem lista, chave de troféus nem guia (procurei %s/trophy_list.csv e .txt): troféus só por número",
+                                    "No trophy list, key nor guide (looked for %s/trophy_list.csv and .txt): trophies by number only"),
                    runtime_file_user_dir());
 }
 

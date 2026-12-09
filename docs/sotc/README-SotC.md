@@ -148,8 +148,11 @@ e são copiados para `user/trophies/icons/<TÍTULO>/`. Ícones seus nessa pasta 
 platina é o `TROP000.PNG`), ponha o PNG na subpasta `custom/`: ele tem prioridade sobre o do
 jogo e nunca é sobrescrito. Qualquer tamanho serve (o original é 240x240).
 
-Para os nomes, descrições, categorias e a platina, há dois caminhos. Sem nenhum deles, os
-troféus aparecem só pelo número ("Troféu nº 12").
+A aba **Troféus** mostra todos os troféus desde o começo, com o que fazer para ganhar cada um;
+os bloqueados ficam apagados. Esses textos vêm de um guia escrito pelo próprio projeto
+(`bin/trophy_guide.csv`, em português e inglês), não dos textos do jogo. Os troféus ocultos só
+mostram o que pedem depois de ganhos. Os dois caminhos abaixo têm prioridade sobre o guia (a
+lista sua vale mais que a chave):
 
 1. **A chave de troféus do seu PS4** (a `ReleaseTrophyKey`, 32 dígitos hexadecimais): o port
    lê os textos do `trophy00.trp`, no idioma do jogo quando houver. Informe a chave por:

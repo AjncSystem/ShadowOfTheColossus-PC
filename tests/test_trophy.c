@@ -247,12 +247,35 @@ static void check_game_files(void) {
     runtime_trophy_refresh();
     assert(def_count == 1 && !strcmp(find_def(1)->name, "Mine"));
     exe_dir_override[0] = 0;
+
+    /* No list and no key: the project's own guide (packaging/sotc/trophy_guide.csv), every
+     * trophy with how to earn it, in the port's language (SOTC_UI_LANG: English here); its #
+     * notes are skipped. */
+    remove(path);
+    remove(shipped);
+    setenv("SOTC_TROPHY_GUIDE", "packaging/sotc/trophy_guide.csv", 1);
+    setenv("BB_LANGUAGE", "15", 1); /* the game's language does not pick the guide's */
+    reset_state();
+    runtime_trophy_refresh();
+    assert(def_count == 38 && list_rows == 38);
+    assert(find_def(0)->grade == 'P' && find_def(3)->grade == 'G' && find_def(6)->grade == 'S' && find_def(22)->grade == 'B');
+    assert(!strcmp(find_def(22)->name, "1st colossus") && !strcmp(find_def(22)->detail, "Beat the 1st colossus."));
+    assert(find_def(8)->hidden && find_def(37)->hidden && !find_def(22)->hidden);
+    /* The player's list still wins over the guide. */
+    write_file(path, mine, sizeof(mine) - 1);
+    reset_state();
+    runtime_trophy_refresh();
+    assert(def_count == 1 && !strcmp(find_def(1)->name, "Mine"));
+    remove(path);
+    setenv("SOTC_TROPHY_GUIDE", "no-guide.csv", 1);
     unsetenv("BB_LANGUAGE");
     free(entry);
     free(trp);
 }
 
 int main(void) {
+    /* No guide until the guide's own checks: the earlier ones expect no texts without a key. */
+    setenv("SOTC_TROPHY_GUIDE", "no-guide.csv", 1);
     check_aes();
     check_keys();
     check_game_files();

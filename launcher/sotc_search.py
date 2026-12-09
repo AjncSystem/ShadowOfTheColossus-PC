@@ -40,6 +40,7 @@ WORDS = {
     'volume': 'volume som baixo alto',
     'rumble': 'vibracao vibration controle',
     'button_icons': 'icones botoes xbox playstation',
+    'gpu_device': 'placa de video gpu nvidia amd radeon intel notebook graphics card',
     'mouse': 'mouse camera rato',
     'skip_logos': 'logos abertura pular intro',
     'fx_motionblur': 'motion blur borrao rastro sombra',

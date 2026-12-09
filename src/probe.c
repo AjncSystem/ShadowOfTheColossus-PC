@@ -2309,6 +2309,13 @@ void runtime_restart(void) {
 #endif
 }
 
+#ifdef _WIN32
+/* Hybrid-graphics laptops: ask the NVIDIA Optimus and AMD PowerXpress drivers to run this
+   process on the discrete GPU (they look these exports up in the executable). */
+__declspec(dllexport) DWORD NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+#endif
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     reserve_eboot_range();

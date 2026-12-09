@@ -407,8 +407,8 @@ void SetUpscaler(int mode) {
     SotcEvent::Log("MENU", "Upscaler: %s", mode == 0 ? "FSR 1" : "Bilinear");
 }
 
-// sotc: SotC Enhance level (enhance_pass.h): 0 off, 1 Light. Medium and Moderate are not made
-// yet, so the Home key and the menu offer Off and Light only. Applied at the next frame.
+// sotc: SotC Enhance level (enhance_pass.h): 0 off, 1 Light, 2 Soft, 3 Aggressive (the same
+// effect at three strengths). Applied at the next frame.
 int EnhanceLevel() {
     const int live = SotcLive::enhance.load(std::memory_order_relaxed);
     if (live >= 0) {
@@ -417,10 +417,10 @@ int EnhanceLevel() {
     const char* v = std::getenv("SOTC_ENHANCE");
     return v ? std::clamp(std::atoi(v), 0, 3) : 0;
 }
-constexpr int kEnhanceLevels = 2;
+constexpr int kEnhanceLevels = 4;
 const char* EnhanceName(int level) {
     const char* names[] = {SotcUi::T("Desligado", "Off"), SotcUi::T("Leve", "Light"),
-                           SotcUi::T("Médio", "Medium"), SotcUi::T("Moderado", "Moderate")};
+                           SotcUi::T("Suave", "Soft"), SotcUi::T("Agressivo", "Aggressive")};
     return names[std::clamp(level, 0, 3)];
 }
 void SetEnhance(int level) {
@@ -765,11 +765,12 @@ void BuildItems() {
     }
     // sotc: SotC Enhance (Home key): the port's own image pass after the upscaler.
     AddLive(kTabDisplay, L("SotC Enhance", "SotC Enhance"),
-            L("Melhoria de imagem do port, sem IA: nitidez adaptativa e um ajuste suave de contraste "
-              "e cor, sem mudar o estilo. Tecla Home. Vale na hora.",
-              "The port's own image enhancement, no AI: adaptive sharpening and a gentle contrast "
-              "and colour touch, keeping the game's look. Home key. Applies at once."),
-            Indexed({L("Desligado (padrão)", "Off (default)"), L("Leve", "Light")}),
+            L("Melhoria de imagem do port, sem IA: nitidez adaptativa e ajuste de contraste e cor, "
+              "em três intensidades. Tecla Home. Vale na hora.",
+              "The port's own image enhancement, no AI: adaptive sharpening and a contrast and "
+              "colour touch, at three strengths. Home key. Applies at once."),
+            Indexed({L("Desligado (padrão)", "Off (default)"), L("Leve", "Light"),
+                     L("Suave", "Soft"), L("Agressivo", "Aggressive")}),
             [] { return std::min(EnhanceLevel(), kEnhanceLevels - 1); },
             [](int i) { SetEnhance(i); });
     AddRestart(kTabDisplay, "dlss_sharpen", L("Nitidez do DLSS / FSR 4", "DLSS / FSR 4 sharpening"),
@@ -2197,7 +2198,7 @@ bool HandleEvent(const SDL_Event& event) {
         SetFpsMode((FpsMode() + 1) % 3);
         return true;
     }
-    // sotc: Home switches SotC Enhance (off -> Light; Medium and Moderate later), at once.
+    // sotc: Home switches SotC Enhance (off -> Light -> Soft -> Aggressive -> off), at once.
     if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_HOME && !event.key.repeat) {
         const int level = (EnhanceLevel() + 1) % kEnhanceLevels;
         SetEnhance(level);

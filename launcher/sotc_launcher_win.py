@@ -470,8 +470,9 @@ DLSS_UI_SHARPNESS = [('3', ('Alta (padrão)', 'High (default)')), ('1.5', ('Méd
 DLSS_SKY_SHARPNESS = [('2', ('Alta (padrão)', 'High (default)')), ('1', ('Média', 'Medium')), ('0', ('Desligada', 'Off'))]
 SHARPNESS = [('0', ('Alta', 'High')), ('250', ('Média (padrão)', 'Medium (default)')), ('600', ('Baixa', 'Low')),
              ('off', ('Desligada', 'Off'))]
-# sotc: SotC Enhance (enhance_pass.h): Medium and Moderate come later.
-ENHANCE = [('0', ('Desligado (padrão)', 'Off (default)')), ('1', ('Leve', 'Light'))]
+# sotc: SotC Enhance (enhance_pass.h): the same effect at three strengths.
+ENHANCE = [('0', ('Desligado (padrão)', 'Off (default)')), ('1', ('Leve', 'Light')),
+           ('2', ('Suave', 'Soft')), ('3', ('Agressivo', 'Aggressive'))]
 MOUSE_SENS = [('0.5', ('0,5 (lenta)', '0.5 (slow)')), ('0.75', ('0,75', '0.75')), ('1.0', ('1,0 (padrão)', '1.0 (default)')),
               ('1.5', ('1,5', '1.5')), ('2.0', ('2,0 (rápida)', '2.0 (fast)'))]
 PRESENT_MODES = [('Mailbox', ('Mailbox (baixa latência, sem cortes)', 'Mailbox (low latency, no tearing)')),
@@ -2039,10 +2040,10 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                  _('FSR 1 amplia com bordas nítidas (quando o jogo renderiza menor que a saída).', 'FSR 1 upscales with sharp edges (when the game renders smaller than the output).'))
         self.row(f, _('Nitidez (RCAS)', 'Sharpening (RCAS)'), self.choice(f, 'sharpness', SHARPNESS))
         self.row(f, 'SotC Enhance', self.choice(f, 'enhance', ENHANCE),
-                 _('Melhoria de imagem do port, sem IA: nitidez adaptativa e um ajuste suave de contraste e cor, '
-                   'sem mudar o estilo do jogo. A tecla Home troca no jogo.',
-                   "The port's own image enhancement, no AI: adaptive sharpening and a gentle contrast and colour "
-                   "touch, keeping the game's look. The Home key switches it in game."))
+                 _('Melhoria de imagem do port, sem IA: nitidez adaptativa e ajuste de contraste e cor, em três '
+                   'intensidades (Leve, Suave, Agressivo). A tecla Home troca no jogo.',
+                   "The port's own image enhancement, no AI: adaptive sharpening and a contrast and colour touch, "
+                   "at three strengths (Light, Soft, Aggressive). The Home key switches it in game."))
         self.section(f, _('NVIDIA DLSS e AMD FSR 4', 'NVIDIA DLSS and AMD FSR 4'))
         self.note(f, _('Com o upscaler DLSS (placas RTX) ou AMD FSR 4.1: o jogo renderiza menor e o upscaler amplia '
                        'com detalhe reconstruído dos quadros anteriores. O FSR 4.1 (inteligência artificial) roda nas '

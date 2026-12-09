@@ -16,12 +16,16 @@ namespace Vulkan::HostPasses {
 
 namespace {
 struct EnhanceConstants {
-    float strength[4];
+    float levels[3][4]; // sharpen, clarity, vibrance, overshoot
     s32 size[2];
+    s32 level;
+    s32 split;
 };
 
-// Light: tuned to stay close to the game's look (8 Dec 2026). SOTC_ENHANCE_SHARPEN,
-// SOTC_ENHANCE_CLARITY and SOTC_ENHANCE_VIBRANCE override them for tests.
+// Light (approved as the base, 9 Dec 2026), Soft (clearly more defined, no "oversharpened" look)
+// and Aggressive (strongly marked; the overshoot past the 3x3 range and the luma change stay
+// capped in the shader: no white halos, no blown colours). SOTC_ENHANCE_SHARPEN,
+// SOTC_ENHANCE_CLARITY and SOTC_ENHANCE_VIBRANCE override the Light ones for tests.
 float EnvFloat(const char* name, float fallback) {
     const char* v = std::getenv(name);
     return v && *v ? static_cast<float>(std::atof(v)) : fallback;
@@ -189,17 +193,20 @@ vk::ImageView EnhancePass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
     };
     cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &input_ready});
 
-    static const float sharpen = EnvFloat("SOTC_ENHANCE_SHARPEN", 0.45f);
+    static const float sharpen = EnvFloat("SOTC_ENHANCE_SHARPEN", 0.45f); // Light
     static const float clarity = EnvFloat("SOTC_ENHANCE_CLARITY", 0.18f);
     static const float vibrance = EnvFloat("SOTC_ENHANCE_VIBRANCE", 0.10f);
-    // SOTC_ENHANCE_SPLIT=1 (comparison shots only): the pass on the right half of the screen.
-    static const bool split = [] {
+    // SOTC_ENHANCE_SPLIT (comparison shots only): 1 = off | the level in two halves,
+    // 4 = off | Light | Soft | Aggressive in four columns; a thin line between them.
+    static const int split = [] {
         const char* v = std::getenv("SOTC_ENHANCE_SPLIT");
-        return v && v[0] == '1';
+        return !v ? 0 : v[0] == '4' ? 4 : v[0] == '1' ? 2 : 0;
     }();
-    const float split_x = split ? static_cast<float>(size.width / 2) : 0.0f;
-    EnhanceConstants consts{{sharpen, clarity, vibrance, split_x},
-                            {static_cast<s32>(size.width), static_cast<s32>(size.height)}};
+    const EnhanceConstants consts{
+        {{sharpen, clarity, vibrance, 0.0f}, {0.85f, 0.32f, 0.16f, 0.08f}, {1.4f, 0.5f, 0.24f, 0.16f}},
+        {static_cast<s32>(size.width), static_cast<s32>(size.height)},
+        std::clamp(level, 1, 3),
+        split};
 
     const std::array<vk::DescriptorImageInfo, 3> info{{
         {.imageView = input, .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal},

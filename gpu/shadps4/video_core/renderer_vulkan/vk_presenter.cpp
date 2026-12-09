@@ -533,7 +533,8 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
 
     fsr_pass.Create(device, instance.GetAllocator(), num_images);
     fsr_pass_hudless.Create(device, instance.GetAllocator(), num_images);
-    enhance_pass.Create(device, instance.GetAllocator(), num_images);
+    enhance_pass.Create(device, instance.GetAllocator(), num_images,
+                        instance.GetPhysicalDevice().getProperties().limits.timestampPeriod);
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
     if (swapchain.GetHDR() && EmulatorSettings.IsSdrToHdr()) {
         // sotc: SOTC_HDR_PAPER (nits of SDR white, default 200) and SOTC_HDR_GAIN (extra
@@ -946,11 +947,14 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         // the post process pass still sRGB encoded and has to be decoded there instead.
         pp_settings.srgb_input =
             attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
-        // sotc: SotC Enhance after FSR 1 (only when it scaled to the output: the game image is
-        // in the game's own format otherwise, and a still sRGB-encoded 10-bit buffer is left as
-        // it is). The HUD is in this frame here, so it gets the pass too.
-        if (DebugState.is_using_fsr && !pp_settings.srgb_input) {
-            image_view = enhance_pass.Render(cmdbuf, image_view, {frame->width, frame->height},
+        // sotc: SotC Enhance after FSR 1, or on the game image itself when nothing scaled it
+        // (1080p output). It works on luma ratios, so a still sRGB-encoded 10-bit buffer goes
+        // through too (stored as is in the 16-bit image; the post process pass decodes it as
+        // before). The HUD is in this frame here, so it gets the pass too.
+        {
+            const vk::Extent2D enhance_size =
+                DebugState.is_using_fsr ? vk::Extent2D{frame->width, frame->height} : image_size;
+            image_view = enhance_pass.Render(cmdbuf, image_view, enhance_size,
                                              HostPasses::EnhancePass::Level());
         }
         pp_settings.ui = 0;

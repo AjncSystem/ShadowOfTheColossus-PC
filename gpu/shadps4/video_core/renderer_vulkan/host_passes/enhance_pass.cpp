@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include "common/assert.h"
+#include <cstdio>
 #include "video_core/host_shaders/enhance_comp.h"
 #include "video_core/renderer_vulkan/host_passes/enhance_pass.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -36,8 +37,22 @@ int EnhancePass::Level() {
     return live >= 0 ? live : env_level;
 }
 
-void EnhancePass::Create(vk::Device device, VmaAllocator allocator, u32 num_images) {
+void EnhancePass::Create(vk::Device device, VmaAllocator allocator, u32 num_images,
+                         float ns_per_tick) {
     this->device = device;
+    this->ns_per_tick = ns_per_tick;
+    static const bool times = [] {
+        const char* v = std::getenv("SOTC_ENHANCE_TIMES");
+        return v && v[0] == '1';
+    }();
+    if (times && ns_per_tick > 0.0f) {
+        auto [res, pool] = device.createQueryPoolUnique(
+            {.queryType = vk::QueryType::eTimestamp, .queryCount = 2 * num_images});
+        if (res == vk::Result::eSuccess) {
+            query_pool = std::move(pool);
+            query_written.assign(num_images, false);
+        }
+    }
     sampler = Check<"create enhance sampler">(device.createSamplerUnique(vk::SamplerCreateInfo{
         .magFilter = vk::Filter::eNearest,
         .minFilter = vk::Filter::eNearest,
@@ -126,13 +141,20 @@ vk::ImageView EnhancePass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         return input;
     }
     if (size != cur_size) {
+        std::fprintf(stderr, "SOTC ENHANCE: level %d at %ux%u\n", level, size.width, size.height);
         cur_size = size;
         for (auto& img : imgs) {
             img.dirty = true;
         }
     }
+    const u32 slot = cur_image;
     auto& img = imgs[cur_image];
     cur_image = (cur_image + 1) % imgs.size();
+    if (query_pool) {
+        ReadTimes(slot);
+        cmdbuf.resetQueryPool(query_pool.get(), 2 * slot, 2);
+        cmdbuf.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, query_pool.get(), 2 * slot);
+    }
     if (img.dirty) {
         CreateImage(img);
     }
@@ -197,11 +219,39 @@ vk::ImageView EnhancePass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
     cmdbuf.pushConstants(pipeline_layout.get(), vk::ShaderStageFlagBits::eCompute, 0,
                          sizeof(consts), &consts);
     cmdbuf.dispatch((size.width + 15) / 16, (size.height + 15) / 16, 1);
+    if (query_pool) {
+        cmdbuf.writeTimestamp2(vk::PipelineStageFlagBits2::eComputeShader, query_pool.get(),
+                               2 * slot + 1);
+        query_written[slot] = true;
+    }
 
     barrier(vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
             vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite,
             vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eShaderRead);
     return img.view.get();
+}
+
+void EnhancePass::ReadTimes(u32 slot) {
+    if (!query_written[slot]) {
+        return;
+    }
+    u64 ticks[2]{};
+    // The slot's last frame went one ring ago: its result is normally ready; skip it if not.
+    if (device.getQueryPoolResults(query_pool.get(), 2 * slot, 2, sizeof(ticks), ticks,
+                                   sizeof(u64), vk::QueryResultFlagBits::e64) !=
+        vk::Result::eSuccess) {
+        return;
+    }
+    query_written[slot] = false;
+    const double ms = static_cast<double>(ticks[1] - ticks[0]) * ns_per_tick / 1e6;
+    time_sum_ms += ms;
+    time_max_ms = std::max(time_max_ms, ms);
+    if (++time_count == 300) {
+        std::fprintf(stderr, "SOTC ENHANCE TIMES %ux%u: average %.3f ms, max %.3f ms\n",
+                     cur_size.width, cur_size.height, time_sum_ms / time_count, time_max_ms);
+        time_sum_ms = time_max_ms = 0.0;
+        time_count = 0;
+    }
 }
 
 } // namespace Vulkan::HostPasses

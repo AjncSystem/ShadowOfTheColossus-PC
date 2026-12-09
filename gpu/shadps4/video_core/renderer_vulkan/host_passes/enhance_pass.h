@@ -15,7 +15,7 @@ namespace Vulkan::HostPasses {
 
 class EnhancePass {
 public:
-    void Create(vk::Device device, VmaAllocator allocator, u32 num_images);
+    void Create(vk::Device device, VmaAllocator allocator, u32 num_images, float ns_per_tick);
 
     /// The enhanced scene (eShaderReadOnlyOptimal), or input when level is 0. The input must be
     /// in eShaderReadOnlyOptimal.
@@ -42,6 +42,16 @@ private:
     vk::Extent2D cur_size{};
     u32 cur_image{};
     std::vector<Img> imgs;
+
+    // SOTC_ENHANCE_TIMES=1: GPU time of the pass, two timestamps per frame slot, read back one
+    // ring later; "SOTC ENHANCE TIMES" every 300 frames.
+    void ReadTimes(u32 slot);
+    vk::UniqueQueryPool query_pool{};
+    std::vector<bool> query_written;
+    float ns_per_tick{};
+    double time_sum_ms{};
+    double time_max_ms{};
+    u32 time_count{};
 };
 
 } // namespace Vulkan::HostPasses

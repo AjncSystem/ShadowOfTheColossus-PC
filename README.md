@@ -1,4 +1,4 @@
-# Shadow of the Colossus — PC native port · v0.79.1
+# Shadow of the Colossus — PC native port · v0.79.2
 
 <a href="https://recomplauncher.com/game/shadowofthecolossus-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -28,7 +28,7 @@ game needs, in the style of [bloodborne_pc](https://github.com/Supermedo/bloodbo
 |---|---|
 | **Platforms** | Windows 10/11 64-bit · Linux x86-64 (AppImage, glibc 2.38+) |
 | **GPU** | Vulkan 1.3 (NVIDIA, AMD, Intel). DLSS / DLSS-G on NVIDIA RTX; FSR 4.1 on Radeon RX 6000+ (FSR 3.1 elsewhere); FSR 1 and FSR 3 frame generation on any GPU |
-| **CPU** | x86-64 with AVX. On Windows, BMI1 / LZCNT / MOVBE are emulated when missing (Sandy/Ivy Bridge); on Linux they are still required (Haswell / Zen or newer, #528). SSE4a is emulated on Intel |
+| **CPU** | x86-64 with AVX. BMI1 / LZCNT / MOVBE are emulated when missing (Sandy/Ivy Bridge), on Windows and on Linux. SSE4a is emulated on Intel |
 | **Frame rate** | 30 FPS (as on PS4), 60 FPS through the game's own Performance mode, unlimited; dynamic FPS steps for 60–240 Hz screens |
 | **Output** | 720p to 4K, 16:10, 21:9 and 32:9 without stretching, PS4 Pro mode, HDR10 (experimental) |
 | **Sound** | Built-in NGS2 mixer (no console files needed), stereo / 5.1 / 7.1, volume up to 500% with a real limiter |
@@ -181,6 +181,8 @@ Each row: the symptom players saw, the cause found, the fix, the switch that tur
 | Crash `0x564d24`, 30–40 s after loading a save | Game objects found cleared | Safety nets for those objects | — | 0.73 |
 | Silent crash in the heap guard | Heap fields read through a protected view | Read through the backing view, which is never protected | — | 0.74.2 |
 | Rare crash `0x499cc` in the game's allocator | A null link | Guard (logged when it acts) | — | 0.78 |
+| Crash `0x494ab` on horseback after hours | A free found the previous block's header cleared | Resumes on the game's own no-trim path (logged) | `SOTC_FIX_NULL_OBJECTS=0` | 0.79.2 |
+| Hitches after ~1 h on 12 GB+ cards | "Normal" video memory use started aggressive cleanup at 60% | "Normal" keeps 4 GB free, capped at High's 75% | `SOTC_VRAM_HEADROOM_MB=0` | 0.79.2 |
 | Game closed when Windows refused to create a thread | Unchecked thread creation | Survived and logged | — | 0.78 |
 | Out-of-video-memory crashes (`EnsureResident: Assertion Failed`) | Buffers in one huge allocation; idle memory never returned | 64 MB buffer chunks, idle memory given back, exact-size and system-RAM fallbacks | — | 0.58, 0.59 |
 | Crash when the driver has no memory for a buffer (RX 9070 XT, RX 7600) | No fallback | Retry without dedicated memory, then in system RAM | — | 0.78 |
@@ -284,6 +286,7 @@ Known crash addresses (`guest offset` in the log):
 | `0x49500` | Incomplete heap guard; speculative readbacks | 0.60.3, 0.60.6 |
 | `0x49800` | Heap guard shortcuts | 0.70 |
 | `0x499cc` | Null link in the allocator | 0.78 |
+| `0x494ab` | Heap free with a cleared previous-block link | 0.79.2 |
 | `0x564d24` | Game object found cleared | 0.73 |
 | `0xf42ce0` | Function list overwritten (Intel CPUs) | 0.76.2 |
 | `0xa469b7` | Bluepoint's debug menu left on | keep it off for normal play |
@@ -351,6 +354,7 @@ chmod +x SotC-PC-*-linux-x86_64.AppImage
 
 | Version | Improvements and fixes |
 |---|---|
+| **0.79.2** | 🧯 **Crash on horseback after hours of play fixed** (`0x494ab`, #523). ⚡ **No more hitches after an hour of play on 12 GB+ cards** (#525: "Normal" keeps 4 GB free, never above "High"). 🐧 Linux: CPUs without BMI1/LZCNT/MOVBE supported (#528). |
 | **0.79.1** | 🖼️ **Grey/white rectangles over the sky, dust and particles fixed** (#488, #504: DrawReplay off by default again, `SOTC_DRAWREPLAY=1` turns it on). 🐧 Linux: Xbox button icons in the AppImage (#481), SOTC_PIN, FSR 3 frame generation only (#513). |
 | **0.79** | 🖼️ **Intel Arc A-series: black 3D models fixed** (#491). ⚙️ **F1 changes kept when playing through RecompLauncher** (#507). 🧰 Clear message when `boot.bin` cannot be written (#495). 📦 **Package from 149 to 95 MB** (minimal FFmpeg, no numpy). |
 | **0.78** | ⚡ **Lighter draw thread** (Lukto02, from the Lucas-blip-png fork): draws that repeat the same state no longer hash their bind key or copy the shader data every time, and descriptor reuse got its safety review. ⚡ **GPU threads on their own cores on SMT CPUs with 6+ cores** (#464, SotC-Work; Ryzen 5 5600X +6-11%). 🧯 **Running out of video memory no longer closes the game right away** (#293, Lucas-blip-png). A rare allocator crash (`0x499cc`) avoided. |

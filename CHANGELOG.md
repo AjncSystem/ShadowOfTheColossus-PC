@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.79.2 — 2026-12-08
+- 🧯 **Queda a cavalo depois de horas de jogo** (`0x494ab`, #523): ao liberar memória, o jogo encontrava danificado o cabeçalho de um bloco vizinho do seu heap e fechava. Agora ele segue pelo caminho que o próprio jogo usa quando não devolve páginas (o bloco ainda vai para a lista de livres) e o log registra o desvio. Mesmo padrão da proteção da `0x499cc` (0.78).
+- ⚡ **Travadas depois de ~1 hora de jogo em placas de 12 GB ou mais** (#525): no uso de memória de vídeo "Normal", a limpeza forte de texturas começava a 60% da placa (9,6 GB numa de 16 GB) e jogava fora texturas ainda em uso depois de uma troca de área. Agora o "Normal" deixa 4 GB livres, nunca acima do "Alto" (75%). Placas de até 10 GB não mudam. O `events.log` mostra onde a limpeza começa.
+- 🐧 **Linux: CPUs sem BMI1/LZCNT/MOVBE** rodam o jogo, com a mesma emulação do Windows (#528).
+
+### English
+- 🧯 **Crash on horseback after hours of play** (`0x494ab`, #523): when freeing memory, the game found the header of a neighbouring block of its heap damaged and closed. It now takes the path the game itself uses when it returns no pages (the block still goes to the free list), and the log records it. Same pattern as the `0x499cc` guard (0.78).
+- ⚡ **Hitches after about an hour of play on 12 GB cards and up** (#525): with video memory use "Normal", the aggressive texture cleanup started at 60% of the card (9.6 GB on a 16 GB one) and threw out textures still in use after an area change. "Normal" now keeps 4 GB free, never above "High" (75%). Cards up to 10 GB are unchanged. `events.log` shows where the cleanup starts.
+- 🐧 **Linux: CPUs without BMI1/LZCNT/MOVBE** run the game, with the same emulation as on Windows (#528).
+
 ## 0.79.1 — 2026-12-03
 - 🖼️ **Retângulos cinza e brancos no céu, na poeira e nas partículas** (#488, #504): em algumas sessões (vistos em placas RTX 30 e, de vez em quando, em outras; sair e entrar de novo fazia sumir), o jogo desenhava blocos sem textura sobre o céu, a poeira e as partículas. O atalho de reaproveitamento da thread de desenho da 0.78 (DrawReplay) volta a vir desligado por padrão, e com ele desligado os retângulos sumiram para quem relatou. Custa cerca de 1 ms por quadro só nas cenas mais pesadas. `SOTC_DRAWREPLAY=1` (Avançado → Variáveis extras) religa.
 - 🐧 **Linux**: os ícones de botão de Xbox vão no AppImage (#481); as threads da placa de vídeo em núcleos próprios também no Linux (SOTC_PIN, como o #464 no Windows); só a geração de quadros FSR 3 é oferecida, sem DLSS, DLSS-G e FSR 4, que dependem de DLLs do Windows (#513). Nada muda no Windows.

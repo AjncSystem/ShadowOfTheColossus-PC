@@ -2,7 +2,7 @@
 
 <a href="https://recomplauncher.com/game/shadowofthecolossus-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-[Download](../../releases/latest) · [Linux](#linux) · [Changelog](CHANGELOG.md) · [How it works](#how-the-port-works) · [What was fixed and how](#technical-reference-what-was-fixed-and-how) · [Building](#building)
+[Download](../../releases/latest) · [Linux](#linux) · [Changelog](CHANGELOG.md) · [How it works](#how-the-port-works) · [What was fixed and how](#technical-reference-what-was-fixed-and-how) · [SotC Enhance](#-sotc-enhance-press-home-in-game-new-in-v080) · [Trophies](#-trophies-new-in-v080) · [Building](#building)
 
 > [!CAUTION]
 > ⚠️ **No game or Sony files are included.** You need your own game dump. Since v0.75 the sound
@@ -58,6 +58,33 @@ game needs, in the style of [bloodborne_pc](https://github.com/Supermedo/bloodbo
 | ![F1 menu, Debug tab](docs/images/f1-debug.jpg) | |
 
 </details>
+
+### ✨ SotC Enhance: press **Home** in game (new in v0.80)
+
+The port's own image pass after the upscaler: adaptive sharpening and a gentle contrast touch that keeps the game's colours. **Home** switches it live, with no restart: **Off → Light → Soft → Aggressive → Off** (also in the F1 Display tab and the launcher). It costs about **0.07 ms a frame** on any GPU and is off by default. Each picture below is **one frame**, split into the four settings:
+
+![SotC Enhance at the Shrine of Worship: one frame split into Off, Light, Soft and Aggressive](docs/images/enhance-shrine.jpg)
+
+<details>
+<summary>More comparisons: open field, distant landscape and a close-up</summary>
+
+![SotC Enhance in the open field: Off, Light, Soft, Aggressive](docs/images/enhance-field.jpg)
+
+![SotC Enhance on a distant landscape: Off, Light, Soft, Aggressive](docs/images/enhance-landscape.jpg)
+
+| Close-up: Soft (left) and Aggressive (right) |
+|:---:|
+| ![Close-up of the Shrine's columns: Soft on the left, Aggressive on the right](docs/images/enhance-zoom-soft-aggressive.jpg) |
+
+</details>
+
+### 🏆 Trophies (new in v0.80)
+
+Trophies the game awards are recorded in `user/trophies` and announced with an on-screen card and sound. The **Trophies** tab in F1 lists **all 38 trophies from the start**, each with **what to do to earn it** (hidden ones only once earned), progress by grade, unlock dates and an All / Earned / Missing filter. Locked trophies are dimmed; earned ones show their date. The names and descriptions are written by the project; no game text is shipped.
+
+| Trophies tab (English) | Trophies tab, earned only (Portuguese) |
+|:---:|:---:|
+| ![F1 Trophies tab: progress 11/38, every trophy with how to earn it, locked ones dimmed, earned ones with their date](docs/images/trophies-all.jpg) | ![F1 Trophies tab filtered to earned trophies, in Portuguese](docs/images/trophies-earned-pt.jpg) |
 
 ---
 

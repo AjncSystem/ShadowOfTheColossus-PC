@@ -28,7 +28,7 @@ game needs, in the style of [bloodborne_pc](https://github.com/Supermedo/bloodbo
 |---|---|
 | **Platforms** | Windows 10/11 64-bit · Linux x86-64 (AppImage, glibc 2.38+) |
 | **GPU** | Vulkan 1.3 (NVIDIA, AMD, Intel). DLSS / DLSS-G on NVIDIA RTX; FSR 4.1 on Radeon RX 6000+ (FSR 3.1 elsewhere); FSR 1 and FSR 3 frame generation on any GPU |
-| **CPU** | x86-64 with AVX. BMI1 / LZCNT / MOVBE are emulated when missing (Sandy/Ivy Bridge); SSE4a is emulated on Intel |
+| **CPU** | x86-64 with AVX. On Windows, BMI1 / LZCNT / MOVBE are emulated when missing (Sandy/Ivy Bridge); on Linux they are still required (Haswell / Zen or newer, #528). SSE4a is emulated on Intel |
 | **Frame rate** | 30 FPS (as on PS4), 60 FPS through the game's own Performance mode, unlimited; dynamic FPS steps for 60–240 Hz screens |
 | **Output** | 720p to 4K, 16:10, 21:9 and 32:9 without stretching, PS4 Pro mode, HDR10 (experimental) |
 | **Sound** | Built-in NGS2 mixer (no console files needed), stereo / 5.1 / 7.1, volume up to 500% with a real limiter |

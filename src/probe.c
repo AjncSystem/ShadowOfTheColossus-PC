@@ -52,8 +52,8 @@ int vulkan_smoke(void);
 
 static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
 /* The PS4's Jaguar CPU has BMI1/LZCNT/MOVBE and the game uses them (ANDN, BEXTR, TZCNT, ...); older
-   CPUs raise an illegal instruction or silently compute TZCNT/LZCNT wrong. sotc: on Windows the CPU
-   patches replace them (gpu/sotc/cpu_patches_bmi.inc, issue #49); elsewhere fail with a message. */
+   CPUs raise an illegal instruction or silently compute TZCNT/LZCNT wrong. sotc: the CPU patches
+   replace them (gpu/sotc/cpu_patches_bmi.inc, issue #49). */
 static int cpu_needs_bmi_emulation;
 static void require_cpu_features(void) {
     unsigned a, b, c, d;
@@ -75,16 +75,9 @@ static void require_cpu_features(void) {
     int lzcnt = __get_cpuid(0x80000001, &a, &b, &c, &d) && (c & 1u << 5);
     int movbe = __get_cpuid(1, &a, &b, &c, &d) && (c & 1u << 22);
     if (bmi1 && lzcnt && movbe) return;
-#ifdef _WIN32
     printf("CPU without%s%s%s: the game's uses of them are emulated\n",
            bmi1 ? "" : " BMI1", lzcnt ? "" : " LZCNT", movbe ? "" : " MOVBE");
     cpu_needs_bmi_emulation = 1;
-#else
-    char msg[160];
-    snprintf(msg, sizeof msg, "This CPU is not supported: it lacks%s%s%s (Intel Haswell / AMD Zen or newer is required).",
-             bmi1 ? "" : " BMI1", lzcnt ? "" : " LZCNT", movbe ? "" : " MOVBE");
-    fail(msg);
-#endif
 }
 static uint64_t read64(FILE *f) {
     unsigned char b[8];

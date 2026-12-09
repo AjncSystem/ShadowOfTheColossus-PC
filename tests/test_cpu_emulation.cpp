@@ -34,7 +34,11 @@ struct Runner : Xbyak::CodeGenerator {
         push(rsi);
         push(rdi);
         push(r12);
+#ifdef _WIN32
         mov(state, rcx); // Windows x64: first argument
+#else
+        mov(state, rdi); // System V: first argument
+#endif
         sub(rsp, 64);
         mov(rax, ptr[state + offsetof(State, stack)]);
         mov(ptr[rsp + 8], rax);

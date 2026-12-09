@@ -1,0 +1,43 @@
+# Guia de troféus do SotC-PC: nomes e descrições escritos pelo projeto (não são os textos do jogo).
+# SotC-PC trophy guide: names and descriptions written by the project (not the game's texts).
+# Ordem usada pelo port: user/trophy_list.csv do jogador > trophy00.trp com a chave do jogador > este guia.
+# Oculto = 1: a descrição só aparece depois de ganho (escolha do projeto, para não estragar a história).
+ID,Tipo,Nome_PT,Descricao_PT,Nome_EN,Descricao_EN,Oculto
+0,Platina,Coleção completa,Ganhe todos os outros troféus.,Full set,Earn every other trophy.,0
+1,Ouro,Arsenal do contrarrelógio,Tenha ao mesmo tempo todos os itens que o Contrarrelógio dá.,Time Attack arsenal,Hold every item the Time Attack mode rewards at the same time.,0
+2,Ouro,No limite,Leve a vida e o fôlego de Wander ao máximo.,Maxed out,Raise Wander's health and grip bars to their maximum.,0
+3,Ouro,Corrida difícil,Termine o modo Difícil em menos de 5:41:28.,Hard run,Finish Hard mode in less than 5:41:28.,0
+4,Ouro,Antes de virar,Derrote o 8º colosso antes que ele consiga se desvirar.,Before it turns,Beat the 8th colossus before it can roll back onto its feet.,0
+5,Ouro,Pulseira intacta,Derrote o 3º colosso sem quebrar a proteção do braço dele.,Armour left alone,Beat the 3rd colossus without breaking the guard on its arm.,0
+6,Prata,A ponte,Atravesse a ponte até a entrada das Terras Proibidas.,The bridge,Cross the bridge to the gate of the Forbidden Lands.,0
+7,Prata,Sem cair,Termine uma partida inteira sem morrer nenhuma vez.,Never fell,Finish a whole playthrough without dying once.,0
+8,Prata,Fim da jornada,Termine o jogo em qualquer dificuldade.,Journey's end,Finish the game on any difficulty.,1
+9,Prata,Sopro sombrio,Use o ataque de sopro na forma de Dormin.,Dark breath,Use the breath attack in Dormin's form.,1
+10,Prata,Devoto,Reze em todos os santuários.,Devout,Pray at every shrine.,0
+11,Prata,Acrobata,Faça todas as acrobacias montado em Agro.,Acrobat,Perform every stunt while riding Agro.,0
+12,Prata,Fruta errada,Prove a fruta envenenada.,Wrong fruit,Eat the poisoned fruit.,0
+13,Bronze,Lâmina da rainha,Derrote um colosso usando a Espada da Rainha.,Queen's blade,Beat a colossus with the Queen's Sword.,0
+14,Bronze,Raio de luz,Use a espada para achar um ponto fraco.,Beam of light,Use the sword's light to find a weak point.,0
+15,Bronze,Lanche,Coma uma fruta.,Snack,Eat a fruit.,0
+16,Bronze,Golpe do alto,Derrote um colosso com um golpe de espada caindo de um salto.,From above,Beat a colossus with a sword stab while falling from a jump.,0
+17,Bronze,De novo,Derrote um colosso no modo Lembrança.,Once more,Beat a colossus in Reminiscence mode.,0
+18,Bronze,Cauda prateada,Pegue uma cauda de lagarto prateada.,Silver tail,Pick up a silver lizard tail.,0
+19,Bronze,Amigos da natureza,"Interaja com uma pomba, um falcão, um peixe e uma tartaruga.",Nature friends,"Interact with a dove, a hawk, a fish and a turtle.",0
+20,Bronze,Caverna escondida,Ache o barril na caverna escondida.,Hidden cave,Find the barrel in the hidden cave.,0
+21,Bronze,Flecha especial,Acerte um lagarto com uma flecha especial.,Special arrow,Hit a lizard with a special arrow.,0
+22,Bronze,1º colosso,Derrote o 1º colosso.,1st colossus,Beat the 1st colossus.,0
+23,Bronze,2º colosso,Derrote o 2º colosso.,2nd colossus,Beat the 2nd colossus.,0
+24,Bronze,3º colosso,Derrote o 3º colosso.,3rd colossus,Beat the 3rd colossus.,0
+25,Bronze,4º colosso,Derrote o 4º colosso.,4th colossus,Beat the 4th colossus.,0
+26,Bronze,5º colosso,Derrote o 5º colosso.,5th colossus,Beat the 5th colossus.,0
+27,Bronze,6º colosso,Derrote o 6º colosso.,6th colossus,Beat the 6th colossus.,0
+28,Bronze,7º colosso,Derrote o 7º colosso.,7th colossus,Beat the 7th colossus.,0
+29,Bronze,8º colosso,Derrote o 8º colosso.,8th colossus,Beat the 8th colossus.,0
+30,Bronze,9º colosso,Derrote o 9º colosso.,9th colossus,Beat the 9th colossus.,0
+31,Bronze,10º colosso,Derrote o 10º colosso.,10th colossus,Beat the 10th colossus.,0
+32,Bronze,11º colosso,Derrote o 11º colosso.,11th colossus,Beat the 11th colossus.,0
+33,Bronze,12º colosso,Derrote o 12º colosso.,12th colossus,Beat the 12th colossus.,0
+34,Bronze,13º colosso,Derrote o 13º colosso.,13th colossus,Beat the 13th colossus.,0
+35,Bronze,14º colosso,Derrote o 14º colosso.,14th colossus,Beat the 14th colossus.,0
+36,Bronze,15º colosso,Derrote o 15º colosso.,15th colossus,Beat the 15th colossus.,0
+37,Bronze,16º colosso,Derrote o 16º colosso.,16th colossus,Beat the 16th colossus.,1

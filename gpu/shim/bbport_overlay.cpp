@@ -746,7 +746,21 @@ struct MenuItem {
     bool info = false;                     // sotc: a read-only line (the Trophies tab)
     std::string icon;                      // sotc: a picture left of the label (PNG path)
     bool icon_dim = false;                 // sotc: drawn faded (a locked trophy)
+    bool trophy_row = false;               // sotc: a trophy (DrawTrophyRow): name, detail, grade, date
+    bool trophy_earned = false;
+    char trophy_grade = 0;
+    std::string trophy_detail;             // how to earn it ("Hidden" text while a hidden one is locked)
 };
+
+// sotc: the Trophies tab's header and its filter (0 all, 1 earned, 2 missing).
+struct TrophyStats {
+    std::string title;
+    bool named = false;
+    int earned = 0, total = 0;
+    int grade_earned[4]{}, grade_total[4]{}; // platinum, gold, silver, bronze
+};
+TrophyStats trophy_stats;
+int trophy_filter = 0;
 
 std::vector<MenuItem> items;
 int items_lang = -1;
@@ -986,34 +1000,26 @@ void BuildTrophyItems() {
         title = trophy_title;
     }
     const char* key_help =
-        L("Para ver nomes, descrições e a platina, coloque a chave de troféus do seu PS4 (32 dígitos hexadecimais, a ReleaseTrophyKey) em user/trophy_key.txt, ou uma lista sua dos troféus em user/trophy_list.csv (colunas ID, Tipo, Nome, Descricao), e reinicie o jogo. Os troféus já ganhos continuam guardados em user/trophies.",
-          "To see names, descriptions and the platinum, put your PS4's trophy key (32 hex digits, the ReleaseTrophyKey) in user/trophy_key.txt, or your own list of the trophies in user/trophy_list.csv (columns ID, Type, Name, Description), and restart the game. Trophies already earned stay recorded in user/trophies.");
-    bool named = false;
-    int unlocked = 0;
+        L("Sem a lista dos troféus: coloque uma lista sua em user/trophy_list.csv (colunas ID, Tipo, Nome, Descricao), ou a chave de troféus do seu PS4 em user/trophy_key.txt, e reinicie o jogo. O guia do port (bin/trophy_guide.csv) também serve. Os troféus já ganhos continuam guardados em user/trophies.",
+          "No trophy list: put your own list in user/trophy_list.csv (columns ID, Type, Name, Description), or your PS4's trophy key in user/trophy_key.txt, and restart the game. The port's guide (bin/trophy_guide.csv) works too. Trophies already earned stay recorded in user/trophies.");
+    // The header (DrawTrophyHeader): progress and the count per grade.
+    trophy_stats = TrophyStats{};
+    trophy_stats.title = title.empty() ? std::string(L("Troféus", "Trophies")) : title;
     for (const TrophyEntry& t : rows) {
-        named = named || !t.name.empty();
-        unlocked += t.time != 0;
-    }
-    const auto add_info = [](std::string label, std::string help, std::string value) -> MenuItem& {
-        MenuItem& item = AddLive(kTabTrophies, "", "", {{std::move(value), "0"}}, [] { return 0; }, [](int) {});
-        item.label = std::move(label);
-        item.help = std::move(help);
-        item.info = true;
-        return item;
-    };
-    // The summary row.
-    {
-        char count[64];
-        if (named) {
-            std::snprintf(count, sizeof(count), "%d / %d", unlocked, int(rows.size()));
-        } else {
-            std::snprintf(count, sizeof(count), "%d", unlocked);
+        trophy_stats.named = trophy_stats.named || !t.name.empty();
+        trophy_stats.total += 1;
+        trophy_stats.earned += t.time != 0;
+        const int g = t.grade == 'P' ? 0 : t.grade == 'G' ? 1 : t.grade == 'S' ? 2 : t.grade == 'B' ? 3 : -1;
+        if (g >= 0) {
+            trophy_stats.grade_total[g] += 1;
+            trophy_stats.grade_earned[g] += t.time != 0;
         }
-        std::string help = named ? std::string(L("Troféus desbloqueados neste PC. Ficam guardados em user/trophies.",
-                                                 "Trophies unlocked on this PC. They are recorded in user/trophies."))
-                                 : std::string(key_help);
-        add_info(title.empty() ? std::string(L("Troféus", "Trophies")) : title, std::move(help), count);
     }
+    // Which trophies the list shows.
+    AddLive(kTabTrophies, L("Mostrar", "Show"),
+            L("Todos os troféus, só os ganhos ou só os que faltam.", "Every trophy, only the earned ones or only the missing ones."),
+            {{L("Todos", "All"), "0"}, {L("Ganhos", "Earned"), "1"}, {L("Faltando", "Missing"), "2"}},
+            [] { return trophy_filter; }, [](int i) { trophy_filter = i; });
     // The sound of the trophy card; a change plays it.
     AddLive(kTabTrophies, L("Som do troféu", "Trophy sound"),
             L("Toca quando um troféu é desbloqueado. Para usar outro som, coloque um arquivo user/trophy_sound.wav e reinicie o jogo.",
@@ -1028,35 +1034,53 @@ void BuildTrophyItems() {
                 SaveLauncherSetting("trophy_sound", std::string("\"") + values[i] + "\"");
                 PlayTrophySound();
             });
+    const auto add_info = [](std::string label, std::string help, std::string value) -> MenuItem& {
+        MenuItem& item = AddLive(kTabTrophies, "", "", {{std::move(value), "0"}}, [] { return 0; }, [](int) {});
+        item.label = std::move(label);
+        item.help = std::move(help);
+        item.info = true;
+        return item;
+    };
     if (rows.empty()) {
         add_info(L("Nenhum troféu ainda", "No trophies yet"), key_help, "—");
         return;
     }
     for (const TrophyEntry& t : rows) {
-        const bool secret = t.hidden && !t.time;
+        const bool earned = t.time != 0;
+        const bool secret = t.hidden && !earned;
         std::string label;
-        if (t.name.empty()) {
+        if (secret) {
+            label = L("Troféu oculto", "Hidden trophy");
+        } else if (t.name.empty()) {
             char number[64];
             std::snprintf(number, sizeof(number), L("Troféu nº %d", "Trophy #%d"), t.id);
             label = number;
-        } else if (secret) {
-            label = L("Troféu oculto", "Hidden trophy");
         } else {
             label = t.name;
         }
+        std::string detail = secret ? std::string(L("Ganhe este troféu para ver o que ele pede.",
+                                                    "Earn this trophy to see what it asks for."))
+                             : !t.detail.empty() ? t.detail
+                             : t.name.empty()    ? std::string(L("Sem descrição (veja a ajuda ao lado).",
+                                                                 "No description (see the help on the side)."))
+                                                 : std::string();
+        std::string help = detail.empty() || t.name.empty() ? std::string(key_help) : detail;
+        const std::string when = earned ? TrophyDate(t.time) : std::string(L("Bloqueado", "Locked"));
         if (const char* grade = TrophyGrade(t.grade); *grade) {
-            label = std::string("[") + grade + "]  " + label;
+            help += std::string("\n\n") + grade + "  ·  " + when;
+        } else {
+            help += std::string("\n\n") + when;
         }
-        std::string help = secret ? std::string(L("Desbloqueie este troféu para ver o que ele pede.",
-                                                  "Unlock this trophy to see what it asks for."))
-                           : !t.detail.empty() ? t.detail
-                                               : std::string(key_help);
-        const std::string value = t.time ? TrophyDate(t.time) : std::string(L("Bloqueado", "Locked"));
-        MenuItem& item = add_info(std::move(label), std::move(help), value);
+        MenuItem& item = add_info(std::move(label), std::move(help), when);
+        item.trophy_row = true;
+        item.trophy_grade = t.grade;
+        item.trophy_earned = earned;
+        item.trophy_detail = std::move(detail);
+        item.shown = [earned] { return trophy_filter == 0 || (trophy_filter == 1) == earned; };
         if (!secret) {
             item.icon = t.icon;
-            item.icon_dim = !t.time;
         }
+        item.icon_dim = !earned;
     }
 }
 
@@ -1726,6 +1750,123 @@ std::string Fit(float px, const std::string& text, float width) {
     return out + "…";
 }
 
+// sotc: the grade's colour (a badge in the Trophies tab).
+ImU32 TrophyGradeColor(char grade) {
+    switch (grade) {
+    case 'P':
+        return IM_COL32(170, 196, 222, 255);
+    case 'G':
+        return IM_COL32(226, 186, 92, 255);
+    case 'S':
+        return IM_COL32(186, 190, 196, 255);
+    case 'B':
+        return IM_COL32(186, 122, 78, 255);
+    default:
+        return Pal::SandDim;
+    }
+}
+
+// sotc: the port's own marker for a trophy with no picture: a cup drawn in the grade's colour.
+void DrawTrophyMarker(ImDrawList* d, ImVec2 a, float side, char grade, bool dim, float u) {
+    const ImU32 col = dim ? IM_COL32(96, 96, 96, 255) : TrophyGradeColor(grade);
+    d->AddRectFilled(a, ImVec2(a.x + side, a.y + side), IM_COL32(12, 14, 17, 235), 4.0f * u);
+    d->AddRect(a, ImVec2(a.x + side, a.y + side), col, 4.0f * u, 0, 1.5f * u);
+    const float cx = a.x + side * 0.5f, s = side;
+    d->AddRectFilled(ImVec2(cx - s * 0.22f, a.y + s * 0.22f), ImVec2(cx + s * 0.22f, a.y + s * 0.30f), col);
+    d->PathArcTo(ImVec2(cx, a.y + s * 0.30f), s * 0.22f, 0.0f, 3.14159265f, 16);
+    d->PathFillConvex(col);
+    d->AddRectFilled(ImVec2(cx - s * 0.04f, a.y + s * 0.50f), ImVec2(cx + s * 0.04f, a.y + s * 0.66f), col);
+    d->AddRectFilled(ImVec2(cx - s * 0.16f, a.y + s * 0.66f), ImVec2(cx + s * 0.16f, a.y + s * 0.74f), col);
+}
+
+// sotc: the top of the Trophies tab: the game, "X / Y (Z%)" with a bar, and the count per grade.
+// Returns its height.
+float DrawTrophyHeader(ImDrawList* d, float x0, float y, float w, float u) {
+    const TrophyStats& s = trophy_stats;
+    const float h = 92.0f * u, pad = 18.0f * u;
+    d->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + w, y + h), Pal::Panel, 4.0f * u);
+    d->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + 4.0f * u, y + h), Pal::Gold, 2.0f * u);
+    PutText(d, 22.0f * u, ImVec2(x0 + pad, y + 12.0f * u), Pal::GoldBright, Fit(22.0f * u, s.title, w * 0.45f).c_str());
+    char count[64];
+    const int pct = s.total ? int(std::lround(100.0 * s.earned / s.total)) : 0;
+    if (s.named) {
+        std::snprintf(count, sizeof(count), "%d / %d  (%d%%)", s.earned, s.total, pct);
+    } else {
+        std::snprintf(count, sizeof(count), L("%d ganhos", "%d earned"), s.earned);
+    }
+    const ImVec2 cs = MeasureText(20.0f * u, count);
+    PutText(d, 20.0f * u, ImVec2(x0 + w - pad - cs.x, y + 13.0f * u), Pal::Sand, count);
+    // The bar.
+    const float by = y + 46.0f * u, bh = 8.0f * u, bx0 = x0 + pad, bx1 = x0 + w - pad;
+    d->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + bh), Pal::ValueBox, bh * 0.5f);
+    if (s.total && s.earned) {
+        d->AddRectFilled(ImVec2(bx0, by), ImVec2(bx0 + (bx1 - bx0) * float(s.earned) / float(s.total), by + bh),
+                         Pal::Gold, bh * 0.5f);
+    }
+    // The grades.
+    static const char grades[4] = {'P', 'G', 'S', 'B'};
+    float gx = bx0;
+    for (int g = 0; g < 4; ++g) {
+        if (!s.grade_total[g]) {
+            continue;
+        }
+        const float r = 6.0f * u, gy = y + 72.0f * u;
+        d->AddCircleFilled(ImVec2(gx + r, gy), r, TrophyGradeColor(grades[g]));
+        char text[64];
+        std::snprintf(text, sizeof(text), "%s  %d / %d", TrophyGrade(grades[g]), s.grade_earned[g], s.grade_total[g]);
+        const ImVec2 ts = MeasureText(16.0f * u, text);
+        PutText(d, 16.0f * u, ImVec2(gx + r * 2.0f + 8.0f * u, gy - ts.y * 0.5f), Pal::SandDim, text);
+        gx += r * 2.0f + 8.0f * u + ts.x + 30.0f * u;
+    }
+    return h;
+}
+
+// sotc: one trophy row: picture (grey while locked), name, how to earn it, grade and date.
+void DrawTrophyRow(ImDrawList* d, const MenuItem& item, ImVec2 a, ImVec2 b, bool on, float u) {
+    const float row_h = b.y - a.y;
+    d->AddRectFilled(a, b, on ? Pal::PanelSel : Pal::Panel, 3.0f * u);
+    if (on) {
+        d->AddRectFilled(a, ImVec2(a.x + 4.0f * u, b.y), Pal::Gold, 2.0f * u);
+    }
+    const bool earned = item.trophy_earned;
+    const float side = std::floor(row_h - 12.0f * u);
+    const ImVec2 ia(a.x + 14.0f * u, a.y + 6.0f * u);
+    ImTextureRef icon_ref;
+    ImVec2 uv0, uv1;
+    if (TrophyIcon(item.icon, int(side), icon_ref, uv0, uv1)) {
+        d->AddImage(icon_ref, ia, ImVec2(ia.x + side, ia.y + side), uv0, uv1,
+                    earned ? IM_COL32_WHITE : IM_COL32(110, 110, 110, 150));
+    } else {
+        DrawTrophyMarker(d, ia, side, item.trophy_grade, !earned, u);
+    }
+    // Right column: the grade badge and the date (or "Locked").
+    const float right_w = 190.0f * u;
+    const float rx = b.x - right_w;
+    const char* grade = TrophyGrade(item.trophy_grade);
+    const float gpx = 15.0f * u;
+    if (*grade) {
+        const ImVec2 gs = MeasureText(gpx, grade);
+        const ImVec2 ga(b.x - 16.0f * u - gs.x - 16.0f * u, a.y + 10.0f * u);
+        const ImU32 gc = earned ? TrophyGradeColor(item.trophy_grade) : IM_COL32(110, 110, 110, 255);
+        d->AddRect(ga, ImVec2(ga.x + gs.x + 16.0f * u, ga.y + gs.y + 6.0f * u), gc, 10.0f * u, 0, 1.2f * u);
+        PutText(d, gpx, ImVec2(ga.x + 8.0f * u, ga.y + 3.0f * u), gc, grade);
+    }
+    const std::string& when = item.choices[0].label;
+    const ImVec2 ws = MeasureText(15.0f * u, when.c_str());
+    PutText(d, 15.0f * u, ImVec2(b.x - 16.0f * u - ws.x, b.y - 10.0f * u - ws.y), earned ? Pal::Moss : Pal::Grey,
+            when.c_str());
+    // Name and description.
+    const float tx = ia.x + side + 16.0f * u, tw = rx - tx - 10.0f * u;
+    const ImU32 name_col = earned ? (on ? Pal::GoldBright : Pal::Sand) : (on ? Pal::Sand : Pal::SandDim);
+    const std::string name = Fit(20.0f * u, item.label, tw);
+    PutText(d, 20.0f * u, ImVec2(tx, a.y + 9.0f * u), name_col, name.c_str());
+    if (!item.trophy_detail.empty()) {
+        const std::string detail = Fit(16.5f * u, item.trophy_detail, tw);
+        PutText(d, 16.5f * u, ImVec2(tx, a.y + 37.0f * u), earned ? Pal::SandDim : IM_COL32(120, 116, 106, 255),
+                detail.c_str());
+    }
+}
+
 void DrawMenu() {
     if (items_lang != MenuLanguage() || items_trophies != trophy_version.load(std::memory_order_relaxed)) {
         BuildItems();
@@ -1860,16 +2001,20 @@ void DrawMenu() {
     }
     const float footer_h = 64.0f * u;
     const float band_h = waiting.empty() ? 0.0f : 46.0f * u;
-    const float area_top = bar_y + bar_h + 26.0f * u;
+    float area_top = bar_y + bar_h + 26.0f * u;
     const float area_bottom = o.y + H - footer_h - band_h - (band_h > 0 ? 16.0f * u : 0.0f) - 10.0f * u;
 
     // Rows of the tab.
+    const bool trophy_tab = menu_tab == kTabTrophies;
+    if (trophy_tab) {
+        area_top += DrawTrophyHeader(d, x0, area_top, cw * 0.63f, u) + 14.0f * u;
+    }
     const auto rows = TabRows(menu_tab);
     int& row = menu_row[size_t(menu_tab)];
     row = rows.empty() ? 0 : std::clamp(row, 0, int(rows.size()) - 1);
     const float list_w = cw * 0.63f;
     const float label_w = list_w * 0.52f, value_w = list_w - label_w - 10.0f * u;
-    const float row_h = 48.0f * u, gap = 6.0f * u;
+    const float row_h = (trophy_tab ? 66.0f : 48.0f) * u, gap = 6.0f * u;
     const int fit = std::max(1, int((area_bottom - area_top + gap) / (row_h + gap)));
     int& first = menu_first[size_t(menu_tab)];
     if (row < first) {
@@ -1888,6 +2033,15 @@ void DrawMenu() {
         MenuItem& item = items[size_t(rows[size_t(n)])];
         const bool on = n == row;
         const bool enabled = ItemEnabled(item);
+        if (item.trophy_row) {
+            const ImVec2 ta(x0, y), tb(x0 + list_w, y + row_h);
+            DrawTrophyRow(d, item, ta, tb, on, u);
+            if (clicked(ta, tb)) {
+                row = n;
+            }
+            y += row_h + gap;
+            continue;
+        }
         const ImVec2 ra(x0, y), rb(x0 + label_w, y + row_h);
         d->AddRectFilled(ra, rb, on ? Pal::PanelSel : Pal::Panel, 3.0f * u);
         if (on) {

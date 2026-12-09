@@ -91,8 +91,10 @@ cp scripts/prepare.py scripts/link_libc.py scripts/link_modules.py scripts/conte
 cp sotc.py SotC.bat LICENSE CHANGELOG.md "$dest/"
 cp recomplauncher.json "$dest/"
 cp docs/sotc/README-SotC.md "$dest/README.md"
-# sotc: no trophy texts in the package (they are the game's): the player's own trophy00.trp
-# with their key, or their own user/trophy_list.csv (docs/sotc/README-SotC.md).
+# sotc: no trophy texts of the game in the package. The project's own guide (names and how to
+# earn each trophy, written by the project) is the fallback after the player's own list and their
+# trophy00.trp with their key (docs/sotc/README-SotC.md).
+cp packaging/sotc/trophy_guide.csv "$dest/bin/"
 cat > "$dest/sotc.ini" <<'EOF'
 # Shadow of the Colossus PC - settings (see README.md)
 # Folder of your game dump (the one with eboot.bin): CUSA08809 (EU) or CUSA08034 (US):

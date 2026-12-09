@@ -157,8 +157,8 @@ troféus aparecem só pelo número ("Troféu nº 12").
    - variável `SOTC_TROPHY_KEY=<32 dígitos>`;
    - variável `SOTC_TROPHY_KEYS=<caminho do keys.json do shadPS4>` (lê `ReleaseTrophyKey`).
 2. **Uma lista dos troféus**, em `user/trophy_list.csv` (ou `.txt`, ou o arquivo da
-   variável `SOTC_TROPHY_LIST`). Sem ela, vale a `bin/trophy_list.csv` que vier com o port,
-   se houver; a sua tem prioridade. A primeira linha nomeia as colunas; separador `,` `;` ou tab:
+   variável `SOTC_TROPHY_LIST`), escrita por você: o port não traz os textos do jogo. A primeira
+   linha nomeia as colunas; separador `,` `;` ou tab:
 
    ```
    ID,Icone,Tipo,Nome_PT,Descricao_PT,Nome_EN,Descricao_EN

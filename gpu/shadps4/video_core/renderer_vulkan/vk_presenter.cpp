@@ -533,6 +533,8 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
 
     fsr_pass.Create(device, instance.GetAllocator(), num_images);
     fsr_pass_hudless.Create(device, instance.GetAllocator(), num_images);
+    enhance_pass.Create(device, instance.GetAllocator(), num_images,
+                        instance.GetPhysicalDevice().getProperties().limits.timestampPeriod);
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
     if (swapchain.GetHDR() && EmulatorSettings.IsSdrToHdr()) {
         // sotc: SOTC_HDR_PAPER (nits of SDR white, default 200) and SOTC_HDR_GAIN (extra
@@ -907,6 +909,10 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         } else if (sharpness >= 0.0f) {
             scene = fsr_pass.Sharpen(cmdbuf, scene, {frame->width, frame->height}, sharpness);
         }
+        // sotc: SotC Enhance on the scene at the output size, before the HUD goes over it.
+        if (scene_size.width == frame->width && scene_size.height == frame->height) {
+            scene = enhance_pass.Render(cmdbuf, scene, scene_size, HostPasses::EnhancePass::Level());
+        }
         pp_settings.srgb_input = 0;
         pp_settings.ui = 1;
         if (!Dlssg::Vignette(pp_settings.vignette.data())) {
@@ -941,6 +947,16 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         // the post process pass still sRGB encoded and has to be decoded there instead.
         pp_settings.srgb_input =
             attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
+        // sotc: SotC Enhance after FSR 1, or on the game image itself when nothing scaled it
+        // (1080p output). It works on luma ratios, so a still sRGB-encoded 10-bit buffer goes
+        // through too (stored as is in the 16-bit image; the post process pass decodes it as
+        // before). The HUD is in this frame here, so it gets the pass too.
+        {
+            const vk::Extent2D enhance_size =
+                DebugState.is_using_fsr ? vk::Extent2D{frame->width, frame->height} : image_size;
+            image_view = enhance_pass.Render(cmdbuf, image_view, enhance_size,
+                                             HostPasses::EnhancePass::Level());
+        }
         pp_settings.ui = 0;
         pp_settings.vignette = {};
         pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);

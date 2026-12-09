@@ -19,6 +19,10 @@ inline std::atomic<int> lod_pool_low{-1};
 inline std::atomic<int> fsr1{-1};
 inline std::atomic<int> rcas{-1};
 
+/// SotC Enhance (SOTC_ENHANCE, Home key, enhance_pass.h): 0 off, 1 Light, 2 Medium, 3 Moderate.
+/// -1: SOTC_ENHANCE at start.
+inline std::atomic<int> enhance{-1};
+
 /// Far sun shadow cascades drawn on alternate frames (SOTC_SHADOW_REUSE): 0 off, 1 on.
 inline std::atomic<int> shadow_reuse{-1};
 

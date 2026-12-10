@@ -1293,7 +1293,7 @@ void BuildItems() {
     AddRestart(kTabPerf, "fg_hudless", L("HUD firme na geração", "Steady HUD with frame generation"),
                L("O HUD e as letras não tremem com a geração de quadros.",
                  "The HUD and the letters do not shake with frame generation."),
-               OnOff(), "false");
+               OnOff(), "true");
     {
         static const int env_linger = [] {
             const char* v = std::getenv("SOTC_LOD_LINGER");

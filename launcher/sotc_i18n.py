@@ -5,6 +5,7 @@ key list with tools/launcher_i18n_extract.py after changing texts."""
 
 TRANSLATIONS = {
     'es': {
+        "Tamanho da janela": "Tamaño de la ventana",
         "Desligado (padrão)": "Desactivado (predeterminado)",
         "Leve": "Ligero",
         "Suave": "Suave",
@@ -236,6 +237,7 @@ TRANSLATIONS = {
         "O jogo está rodando.": "El juego está en ejecución.",
     },
     'zh': {
+        "Tamanho da janela": "窗口大小",
         "Desligado (padrão)": "关闭（默认）",
         "Leve": "轻度",
         "Suave": "柔和",
@@ -467,6 +469,7 @@ TRANSLATIONS = {
         "O jogo está rodando.": "游戏正在运行。",
     },
     'ko': {
+        "Tamanho da janela": "창 크기",
         "Desligado (padrão)": "끔 (기본값)",
         "Leve": "가볍게",
         "Suave": "부드럽게",
@@ -698,6 +701,7 @@ TRANSLATIONS = {
         "O jogo está rodando.": "게임이 실행 중입니다.",
     },
     'ru': {
+        "Tamanho da janela": "Размер окна",
         "Desligado (padrão)": "Выкл. (по умолчанию)",
         "Leve": "Лёгкий",
         "Suave": "Мягкий",

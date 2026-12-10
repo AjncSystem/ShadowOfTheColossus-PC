@@ -457,6 +457,16 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
     return 0;
 }
 
+extern "C" int bbgpu_window_size(int32_t* width, int32_t* height) {
+    std::scoped_lock lock{g_window_mutex};
+    if (!g_window) {
+        return 0;
+    }
+    *width = g_window->GetWidth();
+    *height = g_window->GetHeight();
+    return *width > 0 && *height > 0;
+}
+
 namespace Libraries::Kernel { void StartKernelService(); }
 extern "C" void bbgpu_register_kernel(void) {
     Libraries::Kernel::StartKernelService();

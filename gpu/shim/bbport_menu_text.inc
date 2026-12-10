@@ -6,6 +6,7 @@ static const MenuText kMenuText[] = {
     {"Tela cheia", "Pantalla completa", "全屏", "전체 화면", "Полный экран"},
     {"Alterna entre janela e tela cheia.", "Cambia entre ventana y pantalla completa.", "在窗口和全屏之间切换。", "창 모드와 전체 화면을 전환합니다.", "Переключает между окном и полным экраном."},
     {"Janela", "Ventana", "窗口", "창 모드", "Окно"},
+    {"Tamanho da janela", "Tamaño de la ventana", "窗口大小", "창 크기", "Размер окна"},
     {"Resolução de saída", "Resolución de salida", "输出分辨率", "출력 해상도", "Выходное разрешение"},
     {"O tamanho da imagem final. Com DLSS ou FSR 4 o jogo desenha menor e amplia até ela.", "El tamaño de la imagen final. Con DLSS o FSR 4 el juego renderiza más pequeño y la escala hasta ella.", "最终画面的大小。使用 DLSS 或 FSR 4 时，游戏以较小尺寸渲染再放大到该分辨率。", "최종 화면의 크기입니다. DLSS나 FSR 4를 쓰면 더 작게 렌더링한 뒤 이 크기로 확대합니다.", "Размер итогового изображения. С DLSS или FSR 4 игра рисует меньше и увеличивает до него."},
     {"Upscaler", "Escalado", "放大技术", "업스케일러", "Апскейлер"},

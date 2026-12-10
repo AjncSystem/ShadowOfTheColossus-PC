@@ -162,6 +162,12 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     } else {
         UNREACHABLE_MSG("Unsupported SDL video driver {}", driver ? driver : "(none)");
     }
+    // sotc: SOTC_OUTPUT_RES=window (the launcher's "Window" output): the render size is the
+    // window's, read once the window system has applied the size it gives the window
+    // (fullscreen, a tiling or nested compositor), not the size asked for here.
+    if (const char* output = std::getenv("SOTC_OUTPUT_RES"); output && !std::strcmp(output, "window")) {
+        SDL_SyncWindow(window);
+    }
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     width = w;

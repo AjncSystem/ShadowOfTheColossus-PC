@@ -25,7 +25,9 @@ Settings (environment variables, or sotc.ini beside this script as NAME=value li
                       with SOTC_FPS_CAP=off)
                       hdr (HDR10 output and the game's HDR rendering; Windows HDR must be on)
     SOTC_RENDER_RES   optional: the game renders at WxH instead of 1920x1080 (e.g. 2560x1080 for
-                      21:9, a wider view); the output follows its aspect; PS4 mode only
+                      21:9, a wider view); the output follows its aspect; PS4 mode only.
+                      window (with SOTC_OUTPUT_RES=window): the size of the game window, read by
+                      bb-probe once it is open
     SOTC_CVARS        engine settings, NAME=VALUE separated by spaces (e.g. r_motionBlurEnable=0)
     BB_GAMEPAD        the gamepad to use (its name or part of it), when several are connected
     key.<input>=Keys, pad.<input>=buttons   remap the controls (README.md, Controles)
@@ -203,7 +205,7 @@ def main():
         env.pop('SOTC_RENDER_RES', None)
     run_script('sotc_modes.py', source, '--out', out, '--modes', modes, '--cvars', cvars,
                *(['--render', render] if render else []))
-    if render:
+    if render and render != 'window':
         # The output keeps the render size's aspect (a 16:9 output would stretch a 21:9 image).
         try:
             rw, rh = map(int, render.split('x'))

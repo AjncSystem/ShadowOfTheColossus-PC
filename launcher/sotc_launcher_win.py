@@ -231,6 +231,8 @@ APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), '
 # older launcher get them once when this one first loads them (load_settings). Every release that
 # changes a default for the better adds its entry here.
 DEFAULT_UPGRADES = [
+    # Frame generation without the interface on for everyone once more (the HUD shook, #533).
+    ('0.80', {'fg_hudless': True}),
     # HUD and letters stop shaking with frame generation; no shadow trail in dark areas (motion
     # blur); straight to the game.
     ('0.71', {'fg_hudless': True, 'fx_motionblur': False, 'skip_logos': True}),
@@ -1084,8 +1086,9 @@ def game_environment(s):
     if not IS_WINDOWS and framegen in ('auto', 'dlss'):  # no DLSS-G off Windows (#513)
         framegen = 'fsr'
     env['SOTC_FRAMEGEN'] = framegen
-    if s.get('fg_hudless'):  # Lucas-blip-png's option (#206, #210)
-        env['SOTC_FG_HUDLESS'] = '1'
+    # Lucas-blip-png's option (#206, #210): on by default since 0.80 (bb-probe turns it on by
+    # itself); unticked, SOTC_FG_HUDLESS=0 turns it off.
+    env['SOTC_FG_HUDLESS'] = '1' if s.get('fg_hudless', True) else '0'
     fg_mult = str(s.get('fg_mult') or '2')  # DLSS-G multiplier (#314)
     if fg_mult == 'dynamic':
         env['SOTC_DLSSG_MODE'] = 'dynamic'
@@ -2027,8 +2030,8 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.check(f, 'hdr', _('HDR', 'HDR'),
                    _('Saída HDR10 e a renderização HDR do jogo. Ligue o HDR do Windows antes de jogar.',
                      'HDR10 output and the game\'s HDR rendering. Turn on Windows HDR before playing.'))
-        self.check(f, 'fg_hudless', _('Geração de quadros sem a interface (experimental)',
-                                      'Frame generation without the interface (experimental)'),
+        self.check(f, 'fg_hudless', _('Geração de quadros sem a interface (recomendado)',
+                                      'Frame generation without the interface (recommended)'),
                    _('Gera os quadros intermediários só com a cena e põe a interface por cima, sem interpolá-la: '
                      'tira o tremor das barras de vida e stamina e das letras. Pode desbotar o logo na tela '
                      'de título e mostrar a cena antiga atrás das telas de carregamento.',
@@ -2627,10 +2630,10 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
              [(_('Modo de jogo', 'Play mode'), lambda: self.jump_key('play_mode'), False),
               (_('Memória de vídeo', 'Video memory'), lambda: self.jump_key('vram_use'), False)]),
             (_('HUD, letras ou barras de vida tremendo', 'HUD, letters or health bars shaking'),
-             _('Com a geração de quadros (F8), ligue "Geração de quadros sem a interface": os quadros gerados ficam '
-               'só com a cena e a interface vai por cima.',
-               'With frame generation (F8), turn "Frame generation without the interface" on: the generated frames '
-               'hold the scene only and the interface goes on top.'),
+             _('Com a geração de quadros (F8), confira se "Geração de quadros sem a interface" está ligada (vem ligada '
+               'desde a 0.80): os quadros gerados ficam só com a cena e a interface vai por cima.',
+               'With frame generation (F8), check that "Frame generation without the interface" is on (on by default '
+               'since 0.80): the generated frames hold the scene only and the interface goes on top.'),
              [(_('Abrir a opção', 'Open the setting'), lambda: self.jump_key('fg_hudless'), False)]),
             (_('Texturas coloridas (mosaico) ou borradas', 'Coloured (mosaic) or blurry textures'),
              _('O mosaico depois das cargas foi corrigido na 0.71. Texturas borradas: use Texturas Alta ou Máxima e o '

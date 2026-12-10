@@ -427,7 +427,7 @@ BUTTON_ICONS = [('ps', ('PlayStation (do jogo)', 'PlayStation (the game\'s)')),
 # Performance mode, at most one frame per two 120 Hz vblanks: SOTC_FPS_LIMIT=60) or unlimited.
 FPS_MODES = [('30', ('30 FPS (como no PS4)', '30 FPS (as on PS4)')),
              ('60', ('60 FPS (modo 60 do jogo)', "60 FPS (the game's 60 FPS mode)")),
-             ('unlimited', ('Ilimitado (acima de 60)', 'Unlimited (above 60)'))]
+             ('unlimited', ('Ilimitado (acima de 60; física instável)', 'Unlimited (above 60; unstable physics)'))]
 # Texture level (#235): off (the game's 256x256 mips), high (fine mips streamed, coarser while the
 # game's page pool is low) or maximum (always fine; may close in very wide views in PS4 Pro mode).
 TEXTURES = [('off', ('Desligada', 'Off')),
@@ -1987,11 +1987,13 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.row(f, _('FPS', 'FPS'), self.choice(f, 'fps_mode', FPS_MODES),
                  _('30: o limite do próprio jogo, como no PS4 (a física é feita para ele). 60: sem o limite do '
                    'jogo, no máximo 60 (40 a 60 conforme a região, num processador rápido). Ilimitado: acima de '
-                   '60 em telas rápidas. Sem o limite, algumas cenas podem se comportar diferente. No jogo, F7 '
+                   '60 em telas rápidas. Acima de 60 a física de alguns colossos quebra (o 5º voa para o céu): '
+                   'use 60 ou a geração de quadros. No jogo, F7 '
                    'liga e desliga o limite de 30 a qualquer momento.',
                    '30: the game\'s own cap, as on PS4 (its physics are made for it). 60: the game\'s cap off, at '
                    'most 60 (40 to 60 depending on the area, with a fast CPU). Unlimited: above 60 on fast '
-                   'screens. Without the cap some scenes may behave differently. In game, F7 turns the 30 FPS '
+                   'screens. Above 60 the physics of some colossi break (the 5th flies into the sky): use 60 or frame '
+                   'generation. In game, F7 turns the 30 FPS '
                    'cap on and off at any time.'))
         self.row(f, _('Geração de quadros', 'Frame generation'), self.choice(f, 'framegen', FRAMEGEN),
                  _('Uma imagem gerada entre duas do jogo: com 30 FPS (limite ligado) a tela mostra 60. DLSS-G: '

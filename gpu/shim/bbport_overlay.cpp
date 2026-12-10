@@ -1241,8 +1241,10 @@ void BuildItems() {
     {
         MenuItem& fps = AddLive(
             kTabPerf, "FPS",
-            L("O limite de quadros. Vale na hora; o modo 60 do próprio jogo (física certa) só entra ao reiniciar quando o jogo abriu em 30.",
-              "The frame rate cap. Applies at once; the game's own 60 FPS mode (right physics) only comes in at a restart when the game started at 30."),
+            L("O limite de quadros. Vale na hora; o modo 60 do próprio jogo (física certa) só entra ao reiniciar quando o jogo abriu em 30. "
+              "Ilimitado: acima de 60 a física de alguns colossos quebra (o 5º voa para o céu); use 60 ou a geração de quadros (F8).",
+              "The frame rate cap. Applies at once; the game's own 60 FPS mode (right physics) only comes in at a restart when the game started at 30. "
+              "Unlimited: above 60 some colossi's physics break (the 5th flies into the sky); use 60 or frame generation (F8)."),
             Indexed({L("30 FPS (como no PS4)", "30 FPS (as on PS4)"), "60 FPS", L("Ilimitado", "Unlimited")}),
             [] { return FpsMode(); }, [](int i) { SetFpsMode(i); });
         fps.hotkey = "F7";

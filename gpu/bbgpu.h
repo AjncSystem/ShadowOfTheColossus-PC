@@ -84,6 +84,8 @@ typedef struct {
 } BbTrophyToast;
 /* Shows the card for duration_ms with the trophy sound (any thread); several are shown in turn. */
 void bbgpu_trophy_toast(const BbTrophyToast *toast, int duration_ms);
+/* sotc: the game read the controller now (runtime_pad.c): input latency marks (SOTC_LATENCY_LOG). */
+void bbgpu_note_input(void);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
 unsigned bbgpu_symbol_count(void);
 /* sotc: where the engine keeps the pointer to its TargetFramesPerSeconds value (fps60game mode):

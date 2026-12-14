@@ -18,6 +18,8 @@
 #include <time.h>
 #include <SDL3/SDL.h>
 #include <sys/stat.h>
+/* The overlay (GPU library); weak so the C tests link without it. */
+void bbgpu_note_input(void) __attribute__((weak));
 
 #define ERR_INVALID_ARG ((int32_t)0x80920001)
 #define ERR_INVALID_HANDLE ((int32_t)0x80920003)
@@ -584,6 +586,7 @@ static ABI int32_t pad_close(int32_t handle) {
 static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
     if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     if (!data) return ERR_INVALID_ARG;
+    if (bbgpu_note_input) bbgpu_note_input(); /* input latency marks (SOTC_LATENCY_LOG) */
     pthread_mutex_lock(&lock);
     sample(data); ++reads;
     pthread_mutex_unlock(&lock);

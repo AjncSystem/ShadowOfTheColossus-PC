@@ -9,6 +9,7 @@
 #endif
 #include "bbport_toggles.h"
 #include "video_core/sotc_fps_cap.h"
+#include "video_core/sotc_live.h"
 #include "video_core/sotc_stats.h"
 #include <algorithm>
 #include <atomic>
@@ -698,6 +699,10 @@ static long long TrophyLocalSeconds(long long t) {
     return localtime_r(&tt, &tm) ? t + tm.tm_gmtoff : t;
 #endif
 }
+extern "C" void bbgpu_note_input(void) {
+    SotcLive::input_ns.store(SotcStats::NowNs(), std::memory_order_relaxed);
+}
+
 extern "C" void bbgpu_trophy_toast(const BbTrophyToast* toast, int duration_ms) {
     if (!toast) {
         return;

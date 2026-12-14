@@ -5,14 +5,12 @@
 - 🪟 **Saída "Tamanho da janela"** (#515): uma opção nova (não é o padrão) para o jogo renderizar no tamanho da própria janela, em vez do tamanho mais próximo da lista. Vale ao abrir o jogo.
 - ⚠️ **Aviso no FPS "Ilimitado"** (#534): acima de 60 FPS a física de alguns colossos quebra (o 5º, Avion, voa para o céu). O lançador e o F1 agora avisam e sugerem 60 FPS ou a geração de quadros.
 - 🎞️ **"Geração de quadros sem a interface" sempre ligada** (#533): ela segura o HUD e as letras durante a geração de quadros e sai do experimental ("recomendado"). Quem atualiza tem a opção ligada de novo. `SOTC_FG_HUDLESS=0` desliga.
-- 🎮 **Menos atraso no controle com FSR e geração de quadros**: a CPU não corre mais de 2 quadros à frente da tela (3 com a geração). Antes podia acumular até ~7 em placas no limite. `SOTC_MAX_FRAMES_AHEAD=0` volta ao antigo; `SOTC_LATENCY_LOG=1` mostra no log o tempo do controle até a tela.
 
 ### English
 - 🖥️ **Screens taller than 16:9 (16:10, 4:3, tablets, handhelds) no longer squeezed** (simonwjackson, #515): the camera keeps the 16:9 horizontal view and shows more above and below (Vert+), the way wide screens already show more at the sides. Only for those screens; 16:9 and wide ones are unchanged. `SOTC_VERT_PLUS=0` turns it off.
 - 🪟 **"Window size" output** (#515): a new choice (not the default) to render at the size of the game window instead of the nearest preset. Applies when the game starts.
 - ⚠️ **Warning on "Unlimited" FPS** (#534): above 60 FPS some colossi's physics breaks (the 5th, Avion, flies away). The launcher and F1 now warn and suggest 60 FPS or frame generation.
 - 🎞️ **"Frame generation without the interface" always on** (#533): it keeps the HUD and text steady during frame generation and is no longer experimental ("recommended"). Updating turns it back on. `SOTC_FG_HUDLESS=0` turns it off.
-- 🎮 **Less controller lag with FSR and frame generation**: the CPU no longer runs more than 2 frames ahead of the screen (3 with frame generation); before it could queue up to ~7 on a GPU-bound card. `SOTC_MAX_FRAMES_AHEAD=0` restores the old behaviour; `SOTC_LATENCY_LOG=1` logs the controller-to-screen time.
 
 ## 0.80 — 2026-12-09
 Inclui tudo da 0.79.2 (que não chegou a ser publicada separadamente).

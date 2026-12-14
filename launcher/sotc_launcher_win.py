@@ -1150,6 +1150,11 @@ def game_environment(s):
         # RX 9060 XT; only on 24 GB+ PCs, where this runs). SOTC_TEX_GATHER=0 cleared them for
         # the reporters. SOTC_TEX_GATHER=1 turns it back on.
         env.setdefault('SOTC_TEX_GATHER', '0')
+    # sotc: the frames-ahead limit waits inside the GPU command thread, the one that writes GPU
+    # results back to the game's memory; in two 0.80.1 test sessions with FSR 3 the game's objects
+    # were found overwritten (crashes at 0xf6eb09 and 0x125a05), v0.80 did not crash. Off until the
+    # wait moves out of that thread. SOTC_MAX_FRAMES_AHEAD=2 turns it back on.
+    env.setdefault('SOTC_MAX_FRAMES_AHEAD', '0')
     # sotc: "Maximum" in PS4 Pro mode exhausted the game's page pool within minutes at the Shrine
     # (0x1a371, 22 Oct) until tabnul's page allocator fix (PR #288, sotc_modes.py POOL_FIX): an
     # hour without a crash with it (26 Oct). Experimental there; SOTC_MAX_IN_PRO=0 brings back High.

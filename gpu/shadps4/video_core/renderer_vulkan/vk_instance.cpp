@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <string>
 #include <set>
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
@@ -120,6 +122,38 @@ Instance::Instance(Frontend::WindowSDL& window, s32 physical_device_index,
     const std::size_t num_physical_devices = static_cast<u16>(physical_devices.size());
     ASSERT_MSG(num_physical_devices > 0, "No physical devices found");
     LOG_INFO(Render_Vulkan, "Found {} physical devices", num_physical_devices);
+
+    // sotc: every device in the session log, so a report shows what the picker could choose.
+    for (size_t i = 0; i < num_physical_devices; ++i) {
+        const auto props = physical_devices[i].getProperties();
+        std::fprintf(stderr, "GPU %zu: %s (vendor %04x, %s)\n", i, props.deviceName.data(),
+                     props.vendorID, vk::to_string(props.deviceType).c_str());
+    }
+    // sotc: SOTC_GPU_NAME=<device name> (the launcher's graphics card picker) picks the device
+    // with that name, case-insensitive: first an exact match, then one containing it. By name,
+    // not index: the enumeration order changes with drivers. No match: the default ranking.
+    if (const char* wanted = std::getenv("SOTC_GPU_NAME");
+        wanted && wanted[0] && physical_device_index < 0) {
+        const auto lower = [](std::string text) {
+            for (char& c : text) {
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
+            return text;
+        };
+        const std::string key = lower(wanted);
+        for (int pass = 0; pass < 2 && physical_device_index < 0; ++pass) {
+            for (size_t i = 0; i < num_physical_devices; ++i) {
+                const std::string name = lower(physical_devices[i].getProperties().deviceName.data());
+                if (pass == 0 ? name == key : name.find(key) != std::string::npos) {
+                    physical_device_index = static_cast<s32>(i);
+                    break;
+                }
+            }
+        }
+        if (physical_device_index < 0) {
+            std::fprintf(stderr, "GPU: no device named \"%s\", using the default choice\n", wanted);
+        }
+    }
 
     // sotc: SOTC_GPU_VENDOR=<PCI vendor id, hex> picks the first device of that vendor
     // (8086 Intel, 10de NVIDIA, 1002 AMD); laptops enumerate their GPUs in no fixed order.

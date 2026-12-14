@@ -1,5 +1,6 @@
 /* Check whether native-size depth/stencil images can be blitted to reduced
  * renderer targets. The renderer needs both directions for live presets. */
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +35,38 @@ static int better_device(VkPhysicalDevice candidate, VkPhysicalDevice current) {
     return largest_local_heap(candidate) > largest_local_heap(current);
 }
 
+/* Case-insensitive: exact name (want_exact) or name containing key. */
+static int name_matches(const char *name, const char *key, int want_exact) {
+    const size_t key_length = strlen(key);
+    for (const char *start = name; *start; ++start) {
+        size_t i = 0;
+        while (i < key_length && start[i] &&
+               tolower((unsigned char)start[i]) == tolower((unsigned char)key[i]))
+            ++i;
+        if (i == key_length) return !want_exact || (start == name && !start[i]);
+        if (want_exact) return 0;
+    }
+    return 0;
+}
+
+/* Same as vk_instance.cpp: SOTC_GPU_NAME picks the device of that name (exact, then
+ * containing it). Returns 0 when unset or nothing matches. */
+static int pick_by_name(VkPhysicalDevice *devices, uint32_t count, VkPhysicalDevice *selected) {
+    const char *wanted = getenv("SOTC_GPU_NAME");
+    if (!wanted || !wanted[0]) return 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (uint32_t i = 0; i < count; ++i) {
+            VkPhysicalDeviceProperties props;
+            vkGetPhysicalDeviceProperties(devices[i], &props);
+            if (name_matches(props.deviceName, wanted, pass == 0)) {
+                *selected = devices[i];
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 /* --live-resolution: prints 1 when live resolution changes suit the GPU (run.sh, setting
  * live_resolution=auto), else 0. Live scaling keeps the game's post-processing at 1080p and
  * copies scene targets every frame: fine on a strong discrete GPU, 7-8 FPS on the Steam Deck
@@ -66,6 +99,12 @@ static int live_resolution_suits(VkPhysicalDevice device) {
 
 int main(int argc, char **argv) {
     const int live_mode = argc > 1 && !strcmp(argv[1], "--live-resolution");
+    const int list_mode = argc > 1 && !strcmp(argv[1], "--list");
+#ifdef _WIN32
+    /* Same as vk_platform.cpp: AMD's switchable-graphics layer hides the NVIDIA GPU. */
+    if (!getenv("DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1"))
+        _putenv_s("DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1", "1");
+#endif
     const VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = "bbport scene scaling probe",
@@ -105,9 +144,26 @@ int main(int argc, char **argv) {
             return 1;
         }
         selected = devices[index];
-    } else {
+    } else if (!pick_by_name(devices, count, &selected)) {
         for (uint32_t i = 1; i < count; ++i)
             if (better_device(devices[i], selected)) selected = devices[i];
+    }
+    if (list_mode) {
+        /* --list: the launcher's graphics card picker. One line per device:
+         * index<TAB>discrete|integrated|other<TAB>MiB<TAB>name<TAB>1 when it is the one chosen. */
+        for (uint32_t i = 0; i < count; ++i) {
+            VkPhysicalDeviceProperties props;
+            vkGetPhysicalDeviceProperties(devices[i], &props);
+            const char *type = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "discrete"
+                             : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated"
+                             : "other";
+            printf("%u\t%s\t%llu\t%s\t%d\n", i, type,
+                   (unsigned long long)(largest_local_heap(devices[i]) >> 20), props.deviceName,
+                   devices[i] == selected);
+        }
+        free(devices);
+        vkDestroyInstance(instance, NULL);
+        return 0;
     }
     if (live_mode) {
         printf("%d\n", live_resolution_suits(selected));

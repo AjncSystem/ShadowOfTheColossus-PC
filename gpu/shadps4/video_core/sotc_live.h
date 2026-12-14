@@ -23,6 +23,9 @@ inline std::atomic<int> rcas{-1};
 /// -1: SOTC_ENHANCE at start.
 inline std::atomic<int> enhance{-1};
 
+/// sotc: steady_clock ns of the game's last controller read (bbgpu_note_input, SotcLatency).
+inline std::atomic<unsigned long long> input_ns{0};
+
 /// Far sun shadow cascades drawn on alternate frames (SOTC_SHADOW_REUSE): 0 off, 1 on.
 inline std::atomic<int> shadow_reuse{-1};
 

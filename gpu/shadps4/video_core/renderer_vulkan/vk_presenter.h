@@ -41,6 +41,8 @@ struct Frame {
     u8 id{};
     /// sotc: this frame without the HUD (Rasterizer::TakeHudless) for frame generation, or null.
     Frame* hudless{};
+    /// sotc: when the game last read the controller before this frame (SotcLatency), 0: unknown.
+    u64 input_ns{};
 
     ImTextureID imgui_texture;
 };
@@ -115,7 +117,8 @@ public:
     Frame* PrepareLastFrame();
 
 private:
-    Frame* GetRenderFrame();
+    /// sotc: game_frame: a game frame (PrepareFrame), held back by SOTC_MAX_FRAMES_AHEAD.
+    Frame* GetRenderFrame(bool game_frame = false);
 
     void RecreateFrame(Frame* frame, u32 width, u32 height);
 

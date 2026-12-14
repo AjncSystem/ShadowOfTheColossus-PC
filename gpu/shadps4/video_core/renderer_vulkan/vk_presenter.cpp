@@ -21,6 +21,7 @@
 #include "video_core/sotc_fps_cap.h"
 #include "video_core/sotc_stats.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/sotc_latency.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/sotc_live.h"
@@ -748,7 +749,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     const auto image_id = texture_cache.FindImage(desc);
     texture_cache.UpdateImage(image_id);
 
-    Frame* frame = GetRenderFrame();
+    Frame* frame = GetRenderFrame(true);
 
     const auto frame_subresources = vk::ImageSubresourceRange{
         .aspectMask = vk::ImageAspectFlagBits::eColor,
@@ -1129,7 +1130,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             last_submit_frame = frame;
             std::scoped_lock fl{free_mutex};
             free_queue.push(frame);
-            free_cv.notify_one();
+            free_cv.notify_all(); // sotc: GetRenderFrame's frames-ahead wait too
         }
     };
 
@@ -1462,6 +1463,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                                     static_cast<u64>((tw2 - tw1) / 1000));
         }
         Dlssg::AfterPresent(frame->id);
+        if (is_game_frame && !is_reusing_frame) {
+            SotcLatency::NotePresent(frame->input_ns);
+        }
         if (FrameGen::Current() == FrameGen::Mode::Fsr) {
             FsrFg::NotePresent();
         }
@@ -1697,7 +1701,7 @@ bool Presenter::PresentGenerated(Frame* frame) {
     return true;
 }
 
-Frame* Presenter::GetRenderFrame() {
+Frame* Presenter::GetRenderFrame(bool game_frame) {
     const SotcStats::SplitTimer frame_split{SotcStats::SplitWaitFrame};
     // Wait for free presentation frames
     Frame* frame;
@@ -1728,6 +1732,60 @@ Frame* Presenter::GetRenderFrame() {
             continue;
         }
     }
+
+    // sotc: at most SOTC_MAX_FRAMES_AHEAD presentation frames on the GPU at once (default 2, 3 with
+    // frame generation; 0: no limit). The frame pool sizes from the swapchain (8 images under
+    // Mailbox/Immediate, vk_swapchain.cpp), so a GPU-bound game (FSR 4, frame generation) let
+    // the CPU run up to 7 frames ahead: the controls answered that much later. DLSS-G has Reflex
+    // for this; FSR had nothing. The frames still queued (oldest first) are waited for here.
+    {
+        static const int env_ahead = [] {
+            const char* v = std::getenv("SOTC_MAX_FRAMES_AHEAD");
+            return v && *v ? std::atoi(v) : -1;
+        }();
+        const int ahead = env_ahead >= 0 ? env_ahead
+                          : FrameGen::Current() != FrameGen::Mode::Off ? 3
+                                                                        : 2;
+        std::vector<vk::Fence> queued;
+        u32 out = 0; // frames out of the pool: this one and those waiting for the presenter thread
+        {
+            std::unique_lock lock{free_mutex};
+            // With FSR 3 the presenter thread presents (AsyncPresent): its job queue has no limit
+            // of its own, so frames the game finished pile up there behind the generated ones.
+            // Only the game's frames wait (command processor): the presenter thread's own blank
+            // frames would wait for the queue it is draining.
+            if (ahead > 0 && game_frame) {
+                free_cv.wait(lock, [&] {
+                    return present_frames.size() - free_queue.size() <= static_cast<size_t>(ahead);
+                });
+            }
+            out = static_cast<u32>(present_frames.size() - free_queue.size());
+            auto copy = free_queue;
+            while (!copy.empty()) {
+                queued.push_back(copy.front()->present_done);
+                copy.pop();
+            }
+        }
+        const vk::Device dev = instance.GetDevice();
+        u32 busy = 0;
+        for (const vk::Fence f : queued) {
+            busy += dev.getFenceStatus(f) == vk::Result::eNotReady;
+        }
+        SotcLatency::NoteInFlight(busy + out);
+        if (ahead > 0 && game_frame) {
+            for (const vk::Fence f : queued) {
+                if (busy + out <= static_cast<u32>(ahead)) {
+                    break;
+                }
+                if (dev.getFenceStatus(f) == vk::Result::eNotReady) {
+                    const SotcStats::SplitTimer ahead_split{SotcStats::SplitWaitFrame};
+                    (void)dev.waitForFences(f, false, std::numeric_limits<u64>::max());
+                    --busy;
+                }
+            }
+        }
+    }
+    frame->input_ns = SotcLive::input_ns.load(std::memory_order_relaxed);
 
     if (frame->width != expected_frame_width || frame->height != expected_frame_height ||
         frame->is_hdr != swapchain.GetHDR()) {

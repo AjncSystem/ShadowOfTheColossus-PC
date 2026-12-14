@@ -1,4 +1,4 @@
-# Shadow of the Colossus — PC native port · v0.80
+# Shadow of the Colossus — PC native port · v0.80.1
 
 <a href="https://recomplauncher.com/game/shadowofthecolossus-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -265,6 +265,7 @@ Each row: the symptom players saw, the cause found, the fix, the switch that tur
 | Feature / fix | Details | Since |
 |---|---|---|
 | Widescreen 16:10, 21:9, 32:9 | No stretching; health/stamina bars right in wide screens (C2, C3); PS4 Pro mode stays 16:9 | 0.58, C2, C3 |
+| Screens taller than 16:9 | Vert+: the 16:9 horizontal view with more above and below (simonwjackson, `SOTC_VERT_PLUS=0` off); "Window size" output | 0.80.1 |
 | NVIDIA DLSS | RTX 20+, also in PS4 Pro mode and 4K (2x + FSR 1); Preset E with a current-frame bias | C1, 0.71 |
 | AMD FSR 4.1 | Official SDK 2.4: FSR 4.1 on RX 6000+, FSR 3.1 elsewhere | 0.72 |
 | Frame generation | DLSS-G (RTX 40/50, 2x–6x on RTX 50) and FSR 3 (any GPU); HUD-less composition so text and bars stay still (`SOTC_FG_UI_COPY=0` turns the HUD copy off) | 0.58, 0.70, 0.74 |
@@ -384,6 +385,7 @@ chmod +x SotC-PC-*-linux-x86_64.AppImage
 
 | Version | Improvements and fixes |
 |---|---|
+| **0.80.1** | 🖥️ **Vert+ for screens taller than 16:9** (16:10, 4:3, handhelds; simonwjackson, #515) and a **Window size** output. ⚠️ Warning on Unlimited FPS (colossi physics, #534). 🎞️ Frame generation without the interface always on (#533). |
 | **0.80** | 🖼️ **Grey/white rectangles over the sky and particles fixed** (#488, #504, #526: `SOTC_TEX_GATHER` off by default). ✨ **SotC Enhance**: the port's own image pass, Light / Soft / Aggressive, switched live with **Home** (~0.07 ms). 🏆 **Trophies** (Alexatre, #520): record, on-screen card with icon and sound, F1 Trophies tab, platinum. Plus everything from 0.79.2. 🐧 AppImage self-update (#532). |
 | **0.79.2** | 🧯 **Crash on horseback after hours of play fixed** (`0x494ab`, #523). ⚡ **No more hitches after an hour of play on 12 GB+ cards** (#525: "Normal" keeps 4 GB free, never above "High"). 🐧 Linux: CPUs without BMI1/LZCNT/MOVBE supported (#528). |
 | **0.79.1** | 🖼️ **Grey/white rectangles over the sky, dust and particles fixed** (#488, #504: DrawReplay off by default again, `SOTC_DRAWREPLAY=1` turns it on). 🐧 Linux: Xbox button icons in the AppImage (#481), SOTC_PIN, FSR 3 frame generation only (#513). |

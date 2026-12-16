@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.80.2 — 2026-12-16
+Correções trazidas do fork de **Oussama268** (v0.79.1-opt19), com o crédito do autor:
+- 🟦 **Intel Arc: o jogo não fecha mais dentro do driver ao salvar o cache de pipelines** (#491, #505): no driver da Intel para Windows o cache do driver passa a ser salvo só ao fechar a janela; nas outras placas nada muda.
+- 🟥 **RX 570 e outras AMD antigas: muito menos travadas ao entrar em áreas novas**: em placas sem "vertex input dynamic state" os pipelines e shaders passam a ser montados em segundo plano (no teste, quadros acima de 50 ms caíram de 19 para 3). Placas com essa extensão não mudam.
+- 🖼️ **Texturas que o jogo escreve no meio de um quadro**: os desenhos que reaproveitam a ligação anterior agora as veem (verificado com 0 diferenças, sem custo de FPS). `SOTC_TEX_EPOCH=0` volta ao antigo.
+- 🩺 **Logs que explicam quedas**: bloco de "device lost" com a memória de vídeo e os últimos envios à GPU, aviso de espera longa da GPU e medidores de memória na linha PERF.
+
+### English
+Fixes brought from **Oussama268**'s fork (v0.79.1-opt19), credited to the author:
+- 🟦 **Intel Arc: no more crash inside the driver while saving the pipeline cache** (#491, #505): on Intel's Windows driver the driver cache is saved only when the window closes; other cards are unchanged.
+- 🟥 **RX 570 and other older AMD: far fewer stalls when entering new areas**: on cards without "vertex input dynamic state", pipelines and shaders are now built in the background (in testing, frames over 50 ms dropped from 19 to 3). Cards with that extension are unchanged.
+- 🖼️ **Textures the game writes in the middle of a frame**: draws that reuse the previous binding now see them (verified with 0 mismatches, no FPS cost). `SOTC_TEX_EPOCH=0` restores the old path.
+- 🩺 **Logs that explain crashes**: a "device lost" block with video memory and the last GPU submits, a long GPU wait warning, and memory gauges on the PERF line.
+
 ## 0.80.1 — 2026-12-14
 - 🖥️ **Telas mais altas que 16:9 (16:10, 4:3, tablets, portáteis) sem esticar** (simonwjackson, #515): a câmera mantém a largura de visão do 16:9 e mostra mais em cima e embaixo (Vert+), como as telas largas já mostram mais dos lados. Só vale para essas telas; 16:9 e as largas não mudam. `SOTC_VERT_PLUS=0` desliga.
 - 🪟 **Saída "Tamanho da janela"** (#515): uma opção nova (não é o padrão) para o jogo renderizar no tamanho da própria janela, em vez do tamanho mais próximo da lista. Vale ao abrir o jogo.

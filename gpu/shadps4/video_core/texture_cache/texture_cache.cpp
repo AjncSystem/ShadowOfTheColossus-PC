@@ -290,7 +290,29 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
         }
     }
     std::scoped_lock lock{mutex};
+    // sotc: a reused descriptor bind (SOTC_FAST_BIND) skips BindTextures, so it does not refresh
+    // an image marked here, and nothing else told it: Rasterizer::InvalidateMemory marks the
+    // buffer side first, whose epoch bump is its last act, and the image marks below came after
+    // it; a bulk-write pre-invalidation over memory the buffer tracker holds no clean page of
+    // bumped nothing at all. The draws of the same pipeline that followed in the submit kept the
+    // old texels. The epoch moves here, after the marks (the order rule of the buffer side),
+    // when an image newly became dirty. SOTC_TEX_EPOCH=0: as before.
+    static const bool tex_epoch = [] {
+        const char* v = std::getenv("SOTC_TEX_EPOCH");
+        return !v || v[0] != '0';
+    }();
+    const auto dirty_bits = ImageFlagBits::CpuDirty | ImageFlagBits::MaybeCpuDirty;
+    bool marked = false;
+    SCOPE_EXIT {
+        if (marked && tex_epoch) {
+            SotcStats::mem_epoch.fetch_add(1, std::memory_order_release);
+        }
+    };
     ForEachImageInRegion(pages_start, pages_end - pages_start, [&](ImageId image_id, Image& image) {
+        const auto before = image.flags & dirty_bits;
+        SCOPE_EXIT {
+            marked |= (image.flags & dirty_bits) != before;
+        };
         const auto image_begin = image.info.guest_address;
         const auto image_end = image.info.guest_address + image.info.guest_size;
         if (image.Overlaps(addr, size)) {
@@ -1758,11 +1780,44 @@ vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
     return it->second.Handle();
 }
 
+void TextureCache::NoteVideoOutSurface(VAddr address, u32 width, u32 height) {
+    std::scoped_lock lock{mutex};
+    for (const auto& vo : video_out_surfaces) {
+        if (vo.address == address && vo.width == width && vo.height == height) {
+            return;
+        }
+    }
+    video_out_surfaces.push_back({address, width, height});
+}
+
 void TextureCache::RegisterImage(ImageId image_id) {
     Image& image = slot_images[image_id];
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered),
                "Trying to register an already registered image");
     image.flags |= ImageFlagBits::Registered;
+    // sotc: the video out mark belonged to the image found at registration only. An image of a
+    // video out buffer freed and made again (the cold sweep during a slow first start, with the
+    // shader or pipeline cache cold) lost it, and the game's composite into that buffer was no
+    // longer captured: every other frame went out without FSR 3.1/DLSS and without the vignette
+    // (double vignette flicker, PS4 Pro mode). A new image at a registered buffer is one again.
+    // Here that also covers SOTC_RT_STASH: UnparkImage clears `usage` and registers again.
+    // Matched by address and size only (the game's view of a buffer may differ in format from
+    // the registered one); never a depth image. The mark makes DrawReplay and F9 leave the image
+    // alone and lets the composite/hudless capture look at draws into it, nothing else.
+    // Every caller holds `mutex`, as NoteVideoOutSurface does. SOTC_VO_KEEP=0: off, as before.
+    static const bool vo_keep = [] {
+        const char* v = std::getenv("SOTC_VO_KEEP");
+        return !v || v[0] != '0';
+    }();
+    if (vo_keep && !image.usage.vo_surface && !image.info.props.is_depth) {
+        for (const auto& vo : video_out_surfaces) {
+            if (vo.address == image.info.guest_address && vo.width == image.info.size.width &&
+                vo.height == image.info.size.height) {
+                image.usage.vo_surface = 1u;
+                break;
+            }
+        }
+    }
     ++image_set_generation;
     ++addr_gens[AddrGenSlot(image.info.guest_address)]; // sotc: FindMemo per-address gen
     total_used_memory += Common::AlignUp(image.info.guest_size, 1024);

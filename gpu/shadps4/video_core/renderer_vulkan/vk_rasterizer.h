@@ -598,6 +598,7 @@ private:
     FastBindState fast_bind{};
     bool verify_pending{};
     u64 verify_uploads{};
+    u64 verify_buf_uploads{}, verify_img_refreshes{}; // sotc: SOTC_FAST_BIND_VERIFY detail
     std::vector<vk::DescriptorBufferInfo> verify_buffers;
     std::vector<vk::DescriptorImageInfo> verify_images;
     bool fast_bind_hit{};

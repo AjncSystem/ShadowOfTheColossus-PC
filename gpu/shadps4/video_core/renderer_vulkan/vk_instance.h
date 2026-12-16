@@ -512,6 +512,12 @@ public:
         return properties.limits.maxViewportDimensions[1];
     }
 
+    /// sotc: the device limits (the barycentric geometry shader's diagnostic reads the geometry
+    /// output and fragment input ones, vk_graphics_pipeline.cpp).
+    const vk::PhysicalDeviceLimits& GetLimits() const {
+        return properties.limits;
+    }
+
     /// Returns the maximum render area width.
     u32 GetMaxFramebufferWidth() const {
         return properties.limits.maxFramebufferWidth;

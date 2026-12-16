@@ -3829,6 +3829,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             // descriptors the previous draw left (what a hit would have reused).
             verify_pending = true;
             verify_uploads = SotcStats::thread_data_events;
+            verify_buf_uploads = SotcStats::uploads.load(std::memory_order_relaxed);
+            verify_img_refreshes = SotcStats::image_refreshes.load(std::memory_order_relaxed);
         }
         push_data = input_push;
     } else {
@@ -3890,6 +3892,29 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         // A reused bind skips the uploads the full bind did: same handles, new bytes.
         if (same && verify_uploads != SotcStats::thread_data_events) {
             ++content;
+            // sotc: what a reused bind would have missed: which kind of upload, whether a write
+            // arrived during this bind (epoch moved: a race the next draw sees) or none did (a
+            // change the reuse test does not see), and the shaders.
+            if (content <= 40) {
+                const auto& st = pipeline->GetStages();
+                std::fprintf(stderr,
+                             "SOTC FAST_BIND_VERIFY new data: buffer uploads +%llu, image refreshes "
+                             "+%llu, epoch %s (%llu -> %llu), tick %llu, vs %#llx ps %#llx, dma %d\n",
+                             static_cast<unsigned long long>(
+                                 SotcStats::uploads.load(std::memory_order_relaxed) - verify_buf_uploads),
+                             static_cast<unsigned long long>(
+                                 SotcStats::image_refreshes.load(std::memory_order_relaxed) -
+                                 verify_img_refreshes),
+                             SotcStats::mem_epoch.load(std::memory_order_acquire) == pre_epoch
+                                 ? "SAME" : "moved",
+                             static_cast<unsigned long long>(pre_epoch),
+                             static_cast<unsigned long long>(
+                                 SotcStats::mem_epoch.load(std::memory_order_acquire)),
+                             static_cast<unsigned long long>(scheduler.CurrentTick()),
+                             static_cast<unsigned long long>(st[3] ? st[3]->pgm_hash : 0),
+                             static_cast<unsigned long long>(st[0] ? st[0]->pgm_hash : 0),
+                             int(uses_dma));
+            }
         }
         if (!same && bad < 6) {
             for (size_t i = 0; i < buffer_infos.size() && i < verify_buffers.size(); ++i) {
@@ -5524,6 +5549,28 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
         const u32 ui_i = CompositeUiIndex();
         const auto& ui = texture_cache.GetImage(image_bindings[ui_i].first);
         const auto& scene = texture_cache.GetImage(image_bindings[ui_i ^ 1].first);
+        {
+            // sotc: a composite-like draw (sRGB UI + fp16 scene) into a target that is not marked
+            // as a video out surface: the composite is then not captured for that frame (first 6;
+            // TextureCache::RegisterImage, SOTC_VO_KEEP).
+            const auto& target = texture_cache.GetImage(cb_descs[0].first);
+            if (!target.usage.vo_surface && ui.usage.render_target &&
+                ui.info.pixel_format == vk::Format::eR8G8B8A8Srgb &&
+                scene.info.pixel_format == vk::Format::eR16G16B16A16Sfloat) {
+                static u32 logged = 0;
+                if (logged < 6) {
+                    ++logged;
+                    std::fprintf(stderr,
+                                 "SOTC VO miss: composite into %#llx (image %u, uid %llu, %ux%u, "
+                                 "fmt %d) not marked as video out\n",
+                                 static_cast<unsigned long long>(target.info.guest_address),
+                                 cb_descs[0].first.index,
+                                 static_cast<unsigned long long>(target.image_uid),
+                                 target.info.size.width, target.info.size.height,
+                                 static_cast<int>(target.info.pixel_format));
+                }
+            }
+        }
         if (texture_cache.GetImage(cb_descs[0].first).usage.vo_surface &&
             ui.usage.render_target && ui.info.pixel_format == vk::Format::eR8G8B8A8Srgb &&
             scene.info.pixel_format == vk::Format::eR16G16B16A16Sfloat) {

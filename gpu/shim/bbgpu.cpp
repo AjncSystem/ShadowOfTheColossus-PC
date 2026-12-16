@@ -8,6 +8,7 @@
 #include <sys/resource.h>
 #endif
 #include "bbport_toggles.h"
+#include "video_core/sotc_crumbs.h"
 #include "video_core/sotc_fps_cap.h"
 #include "video_core/sotc_live.h"
 #include "video_core/sotc_stats.h"
@@ -68,6 +69,7 @@ namespace Libraries::GnmDriver { void RegisterLib(Core::Loader::SymbolsResolver*
 namespace Libraries::AvPlayer { void RegisterLib(Core::Loader::SymbolsResolver* sym); }
 namespace Libraries::VideoOut { void RegisterLib(Core::Loader::SymbolsResolver* sym); }
 namespace Libraries::Kernel { void RegisterEventQueue(Core::Loader::SymbolsResolver* sym); }
+namespace Vulkan { void SaveDriverCacheAtExit(); } // vk_pipeline_cache.h
 
 namespace {
 struct Symbol {
@@ -335,6 +337,8 @@ extern "C" int bbgpu_warmup_finished(void) {
 
 extern "C" void bbgpu_request_texture_flush(void) {
     SotcStats::load_flush.store(true, std::memory_order_relaxed);
+    // sotc: when the game last loaded a save or an area, for the device-lost report.
+    SotcCrumbs::last_load_ms.store(SotcCrumbs::NowMs(), std::memory_order_relaxed);
 }
 
 extern "C" uint64_t bbgpu_flip_count(void) {
@@ -444,6 +448,10 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
         // sotc: write the pipelines still queued for the cache before leaving.
         Storage::DataBase::Instance().Close();
         std::fflush(stdout);
+        // sotc: the driver's pipeline cache, where it is not saved periodically (Intel's Windows
+        // driver, vk_pipeline_cache.cpp). Last: a fault inside the driver must not cost the save
+        // or the shader cache above.
+        Vulkan::SaveDriverCacheAtExit();
         std::_Exit(0);
     });
     g_window_thread.detach();

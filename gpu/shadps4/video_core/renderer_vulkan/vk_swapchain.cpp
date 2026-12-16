@@ -12,6 +12,7 @@
 #include "video_core/renderer_vulkan/vk_dlssg.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
+#include "video_core/sotc_crumbs.h"
 
 namespace Vulkan {
 
@@ -122,6 +123,10 @@ bool Swapchain::AcquireNextImage() {
         needs_recreation = true;
         break;
     default:
+        // sotc: the present path said nothing about a lost device (SOTC_CRUMBS, sotc_crumbs.h).
+        if (SotcCrumbs::kOn && result == vk::Result::eErrorDeviceLost) {
+            instance.ReportDeviceFault();
+        }
         LOG_CRITICAL(Render_Vulkan, "Swapchain acquire returned unknown result {}",
                      vk::to_string(result));
         UNREACHABLE();
@@ -144,6 +149,10 @@ bool Swapchain::Present() {
     if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
         needs_recreation = true;
     } else {
+        // sotc: this assert printed no fault details and no memory state for a lost device.
+        if (SotcCrumbs::kOn && result == vk::Result::eErrorDeviceLost) {
+            instance.ReportDeviceFault();
+        }
         ASSERT_MSG(result == vk::Result::eSuccess, "Swapchain presentation failed: {}",
                    vk::to_string(result));
     }

@@ -32,6 +32,7 @@
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan_format_traits.hpp>
 #include "video_core/texture_cache/texture_cache.h"
+#include "video_core/sotc_crumbs.h"
 #include "video_core/sotc_event.h"
 #include "video_core/sotc_lod_stats.h"
 #include "video_core/sotc_ui_lang.h"
@@ -131,6 +132,12 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     critical_gc_memory = std::min<u64>(critical_gc_memory, critical_cap);
     pressure_gc_memory = std::min<u64>(pressure_gc_memory, critical_gc_memory);
     SotcStats::vram_budget = static_cast<u64>(device_local_memory);
+    // sotc: for the one "SOTC memory config" line in the user's log (videoout/driver.cpp); the
+    // LOG_INFO below does not reach it.
+    SotcCrumbs::cfg_gc_percent.store(gc_percent, std::memory_order_relaxed);
+    SotcCrumbs::cfg_gc_trigger.store(trigger_gc_memory, std::memory_order_relaxed);
+    SotcCrumbs::cfg_gc_pressure.store(pressure_gc_memory, std::memory_order_relaxed);
+    SotcCrumbs::cfg_gc_critical.store(critical_gc_memory, std::memory_order_relaxed);
     LOG_INFO(Render, "Video memory budget {} MB: collection from {} MB, pressure {} MB, critical {} MB",
              device_local_memory >> 20, trigger_gc_memory >> 20, pressure_gc_memory >> 20,
              critical_gc_memory >> 20);

@@ -3,6 +3,11 @@
 
 #pragma once
 
+#include <atomic>
+#include <chrono>
+#include <shared_mutex>
+
+#include "common/types.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -24,6 +29,38 @@ static constexpr auto AllGraphicsStageBits =
 class Instance;
 class Scheduler;
 class DescriptorHeap;
+
+/// sotc: Intel's Windows driver (igvk64.dll, Arc A580, issue #191 / AjncSystem #491, #505)
+/// crashed inside vkGetPipelineCacheData on the driver cache saver thread while pipeline workers
+/// were inside the driver creating pipelines with the same VkPipelineCache. Vulkan asks for no
+/// external synchronization there, so every create call that uses the saved VkPipelineCache
+/// (graphics, compute: pipeline workers, command processor, recorder) holds a Use, and
+/// PipelineCache::SaveDriverCacheQuiet reads the cache only with the gate held exclusively and
+/// after no pipeline was created for a while. One uncontended shared lock per pipeline created.
+struct DriverCacheGate {
+    static inline std::shared_timed_mutex mutex;
+    static inline std::atomic<u64> creations{0};        ///< create calls that returned
+    static inline std::atomic<s64> last_creation_ns{0}; ///< NowNs() when the last one returned
+
+    static s64 NowNs() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+
+    struct Use {
+        Use() {
+            mutex.lock_shared();
+        }
+        ~Use() {
+            last_creation_ns.store(NowNs(), std::memory_order_relaxed);
+            creations.fetch_add(1, std::memory_order_relaxed);
+            mutex.unlock_shared();
+        }
+        Use(const Use&) = delete;
+        Use& operator=(const Use&) = delete;
+    };
+};
 
 class Pipeline {
 public:

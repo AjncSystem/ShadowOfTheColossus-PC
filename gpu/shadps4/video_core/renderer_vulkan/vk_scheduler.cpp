@@ -9,6 +9,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_recorder.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/sotc_crumbs.h"
 #include "video_core/sotc_stats.h"
 #include <chrono>
 #include <span>
@@ -333,6 +334,11 @@ void Scheduler::SubmitAheadAndWait() {
         std::scoped_lock lk{submit_mutex};
         const s64 tw1 = SotcStats::kTickWatch ? static_cast<s64>(SotcStats::NowNs()) : 0;
         const auto submit_result = instance.GetGraphicsQueue().submit(submit_info, *ahead_fence);
+        // sotc: the submit ring of the device-lost report (sotc_crumbs.h); submit_mutex is held.
+        if (SotcCrumbs::kOn) {
+            SotcCrumbs::submits.Record(SotcCrumbs::Ahead, 0, ahead_sequence, 1, 0,
+                                       static_cast<int32_t>(submit_result));
+        }
         if (submit_result == vk::Result::eErrorDeviceLost) {
             instance.ReportDeviceFault();
             UNREACHABLE_MSG("Device lost during ahead submit");
@@ -491,6 +497,20 @@ static u64 QueueSubmit(const Instance& instance, const SubmitInfo& info,
     const s64 t1 = SotcStats::kTickWatch ? static_cast<s64>(SotcStats::NowNs()) : 0;
     ImGui::Core::TextureManager::Submit();
     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
+    // sotc: the submit ring of the device-lost report (sotc_crumbs.h): a few plain stores per
+    // submit, with submit_mutex held (the ring's one writer at a time). The scheduler's own
+    // timeline signal is the last one added (SubmitExecution, after on_submit).
+    if (SotcCrumbs::kOn) {
+        const u32 last = info.num_signal_semas != 0 ? info.num_signal_semas - 1 : 0;
+        const u64 sema = info.num_signal_semas != 0
+                             ? static_cast<u64>(reinterpret_cast<uintptr_t>(
+                                   static_cast<VkSemaphore>(info.signal_semas[last])))
+                             : 0;
+        SotcCrumbs::submits.Record(SotcCrumbs::Graphics, sema,
+                                   info.num_signal_semas != 0 ? info.signal_ticks[last] : 0,
+                                   static_cast<u32>(cmd_buffers.size()), info.num_wait_semas,
+                                   static_cast<int32_t>(submit_result));
+    }
     if (submit_result == vk::Result::eErrorDeviceLost) {
         instance.ReportDeviceFault();
         UNREACHABLE_MSG("Device lost during submit");

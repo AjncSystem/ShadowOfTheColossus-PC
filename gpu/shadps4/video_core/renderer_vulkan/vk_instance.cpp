@@ -492,7 +492,26 @@ bool Instance::CreateDevice() {
     custom_border_color = add_extension(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
     depth_clip_control = add_extension(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME);
     depth_clip_enable = add_extension(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
-    vertex_input_dynamic_state = add_extension(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+    // sotc: SOTC_NO_VIDS=1 (test switch) acts as if the GPU had no
+    // VK_EXT_vertex_input_dynamic_state, as older AMD drivers (RX 570 on 2.0.279): the vertex
+    // inputs are then baked into each pipeline and their formats are part of the pipeline key.
+    // The extension is not enabled on the device either. The shader cache of such a run goes to
+    // a folder of its own (cache_storage.cpp, ShaderTestTag).
+    static const bool no_vids = [] {
+        const char* v = std::getenv("SOTC_NO_VIDS");
+        return v && v[0] == '1';
+    }();
+    if (no_vids) {
+        std::fprintf(stderr, "GPU: VK_EXT_vertex_input_dynamic_state not used (SOTC_NO_VIDS=1)\n");
+    }
+    vertex_input_dynamic_state =
+        !no_vids && add_extension(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+    if (!vertex_input_dynamic_state) {
+        // sotc: in the session log (the "Extension ... unavailable" line above is in the
+        // emulator log only): pipeline building and the pipeline key depend on it.
+        std::fprintf(stderr, "GPU: no dynamic vertex input: vertex layouts are part of the "
+                             "pipelines\n");
+    }
     // Games excessively leave restart enabled with lists when it isn't actually needed, and it
     // slows down KosmicKrisp due to unrolling. Revisit if KosmicKrisp moves this to mesh shaders.
     list_restart = driver_id != kDriverIdKosmicKrisp &&

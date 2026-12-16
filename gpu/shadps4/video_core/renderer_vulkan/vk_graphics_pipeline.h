@@ -112,6 +112,18 @@ public:
                          VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0,
                          u32 step_rate_1) const;
 
+    /// sotc: the same from a fetch shader and vertex stage, without a pipeline. Without
+    /// VK_EXT_vertex_input_dynamic_state the vertex inputs are part of the pipeline and are read
+    /// from the draw's vertex buffer sharps: the command processor captures them with this when
+    /// it queues a pipeline for a worker, which must not read guest state.
+    template <typename Attribute, typename Binding>
+    static void BuildVertexInputs(
+        const Instance& instance, const Shader::Gcn::FetchShaderData& fetch_shader,
+        const Shader::Info* vs_stage, VertexInputs<Attribute>& attributes,
+        VertexInputs<Binding>& bindings,
+        VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
+        VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1);
+
 private:
     void BuildDescSetLayout(bool preloading);
 

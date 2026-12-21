@@ -2589,7 +2589,14 @@ float FpsCounter() {
     const float now_ms = frame_ms_avg;
     ImGui::TextColored(rate_color(now_ms), "%.0f FPS", now_ms > 0.0f ? 1000.0f / now_ms : 0.0f);
     ImGui::SameLine();
-    ImGui::TextColored(grey, SotcUi::T("%.1f ms   alvo %.0f FPS", "%.1f ms   target %.0f FPS"), now_ms, 1000.0f / target);
+    // sotc: the target is the FPS mode chosen (30, 60, unlimited), not a guess from the frame times
+    // (unlimited read "target 60").
+    if (const int mode = FpsMode(); mode == 2) {
+        ImGui::TextColored(grey, SotcUi::T("%.1f ms   alvo ilimitado", "%.1f ms   target unlimited"), now_ms);
+    } else {
+        ImGui::TextColored(grey, SotcUi::T("%.1f ms   alvo %d FPS", "%.1f ms   target %d FPS"), now_ms,
+                           mode == 1 ? 60 : 30);
+    }
 
     // Frame time graph, 0 to 2.2x the target, with the target line.
     const float graph_max = target * 2.2f;

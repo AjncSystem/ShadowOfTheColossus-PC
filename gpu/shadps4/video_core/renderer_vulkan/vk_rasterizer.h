@@ -93,6 +93,8 @@ public:
     /// sotc: SOTC_GPU_TIMES (sotc_gpu_times.h): timestamps around a draw or dispatch.
     void GpuTimesBefore(vk::CommandBuffer cmdbuf, u8 kind, const Pipeline* pipeline);
     void GpuTimesAfter(vk::CommandBuffer cmdbuf);
+    void GpuMarkerBefore(vk::CommandBuffer cmdbuf, u8 kind, const Pipeline* pipeline);
+    u32 gpu_marker_seq{}; ///< sotc: SOTC_GPU_MARKERS, the command between GpuTimesBefore/After
     /// sotc: SOTC_IDLE_FLUSH: the draw thread ran out of work; submits what it recorded.
     void FlushIdle();
     /// sotc: SOTC_GPU_TIMES: GPU writes and the cull programs' dependencies of a dispatch.

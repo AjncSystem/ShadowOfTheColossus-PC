@@ -40,6 +40,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/sotc_gpu_times.h"
+#include "video_core/sotc_gpu_markers.h"
 #include "video_core/renderer_vulkan/sotc_cull_queue.h"
 #include "video_core/buffer_cache/region_manager.h"
 #include "video_core/sotc_live.h"
@@ -7276,6 +7277,9 @@ void Rasterizer::PrefetchComputeShader(const AmdGpu::ComputeProgram& cs) {
 }
 
 void Rasterizer::GpuTimesBefore(vk::CommandBuffer cmdbuf, u8 kind, const Pipeline* pipeline) {
+    if (SotcGpuMarkers::On()) [[unlikely]] {
+        GpuMarkerBefore(cmdbuf, kind, pipeline);
+    }
     if (!SotcGpuTimes::kOn) [[likely]] {
         return;
     }
@@ -7377,6 +7381,45 @@ void Rasterizer::GpuTimesAfter(vk::CommandBuffer cmdbuf) {
     if (SotcGpuTimes::kOn) [[unlikely]] {
         SotcGpuTimes::After(cmdbuf);
     }
+    if (gpu_marker_seq != 0) [[unlikely]] {
+        // sotc: SOTC_GPU_MARKERS: written once this command and all work before it are done.
+        cmdbuf.writeBufferMarkerAMD(vk::PipelineStageFlagBits::eBottomOfPipe,
+                                    instance.GetGpuMarkerBuffer(), 4, gpu_marker_seq);
+        gpu_marker_seq = 0;
+    }
+}
+
+// sotc: SOTC_GPU_MARKERS (sotc_gpu_markers.h): the command's number, written when it reaches the
+// top of the pipe; what the number stands for goes into the CPU-side ring.
+void Rasterizer::GpuMarkerBefore(vk::CommandBuffer cmdbuf, u8 kind, const Pipeline* pipeline) {
+    const vk::Buffer buffer = instance.GetGpuMarkerBuffer();
+    if (!buffer) {
+        return;
+    }
+    u64 hash_main = 0;
+    u64 hash_vs = 0;
+    u64 handle = 0;
+    if (pipeline) {
+        handle = reinterpret_cast<u64>(static_cast<VkPipeline>(pipeline->Handle()));
+        const auto stages = pipeline->GetStages();
+        if (pipeline->IsCompute()) {
+            hash_main = stages[0] ? stages[0]->pgm_hash : 0;
+        } else {
+            if (const auto* vs = stages[u32(Shader::SwStage::Vertex)]) {
+                hash_vs = vs->pgm_hash;
+            }
+            const auto* fs = stages[u32(Shader::SwStage::Fragment)];
+            hash_main = fs ? fs->pgm_hash : hash_vs;
+        }
+    }
+    static_assert(u32(SotcGpuTimes::KDraw) == u32(SotcGpuMarkers::KDraw) &&
+                  u32(SotcGpuTimes::KDrawIndirect) == u32(SotcGpuMarkers::KDrawIndirect) &&
+                  u32(SotcGpuTimes::KDispatch) == u32(SotcGpuMarkers::KDispatch) &&
+                  u32(SotcGpuTimes::KDispatchIndirect) == u32(SotcGpuMarkers::KDispatchIndirect));
+    gpu_marker_seq = SotcGpuMarkers::Claim(
+        kind, hash_main, hash_vs, handle, scheduler.CurrentTick(),
+        static_cast<u32>(SotcStats::flip_count.load(std::memory_order_relaxed)));
+    cmdbuf.writeBufferMarkerAMD(vk::PipelineStageFlagBits::eTopOfPipe, buffer, 0, gpu_marker_seq);
 }
 
 bool Rasterizer::IsGpuSideThread() const {

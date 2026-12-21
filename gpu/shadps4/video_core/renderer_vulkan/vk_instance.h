@@ -18,6 +18,7 @@ class WindowSDL;
 }
 
 VK_DEFINE_HANDLE(VmaAllocator)
+VK_DEFINE_HANDLE(VmaAllocation) // sotc: GPU marker buffer
 
 namespace Vulkan {
 
@@ -593,6 +594,11 @@ public:
     /// Determines if a format is supported for a set of feature flags.
     [[nodiscard]] bool IsFormatSupported(vk::Format format, vk::FormatFeatureFlags2 flags) const;
 
+    /// sotc: the GPU marker buffer, vk::Buffer{} without markers (SOTC_GPU_MARKERS).
+    vk::Buffer GetGpuMarkerBuffer() const {
+        return amd_buffer_marker ? vk::Buffer{gpu_marker_buffer} : vk::Buffer{};
+    }
+
     /// Logs whatever the driver reports about a device loss (VK_EXT_device_fault).
     void ReportDeviceFault() const;
 
@@ -602,6 +608,7 @@ private:
 
     /// Creates the VMA allocator handle
     void CreateAllocator();
+    void CreateGpuMarkers(); ///< sotc: SOTC_GPU_MARKERS
 
     /// Collects various information from the device.
     void CollectDeviceParameters();
@@ -675,6 +682,9 @@ private:
     bool shader_clock{};
     bool supports_memory_budget{};
     bool device_fault{};
+    bool amd_buffer_marker{};      ///< sotc: SOTC_GPU_MARKERS
+    VkBuffer gpu_marker_buffer{};   ///< sotc: kept for the whole session
+    VmaAllocation gpu_marker_allocation{};
     bool device_fault_vendor_binary{};
     bool supports_block_texel_view{};
     u64 total_memory_budget{};

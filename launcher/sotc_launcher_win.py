@@ -1262,7 +1262,7 @@ def game_environment(s):
         env['SOTC_RENDER_RES'] = render_size(output)
     # sotc (#480, #533): FSR 3 overscan. With FSR 3 chosen here (not switched on with F8 while
     # playing: the render size is set at the start) the game renders a little more than the window
-    # (the smallest 16:9 grid size at least 6% wider), with its view opened as much, and the window
+    # (the smallest 16:9 grid size at least 12% wider), with its view opened as much, and the window
     # shows the centre, unchanged: the edges FSR 3 used to guess (they shook when the camera turned
     # fast) are real scene. 16:9 outputs of 1080p and up, FSR 1 path, no PS4 Pro mode, no HDR.
     overscan = fg_overscan_size(output, framegen, upscaler, env, s)
@@ -1349,7 +1349,7 @@ def fg_overscan_size(output, framegen, upscaler, env, s):
     if w * 9 != h * 16 or h < 1080:
         return ''
     ow = w + 128
-    while ow < w * 1.06:
+    while ow < w * 1.12:
         ow += 128
     return f'{ow}x{ow * 9 // 16}'
 
@@ -2200,11 +2200,11 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                                        'FSR 3 edges without shaking (recommended)'),
                    _('Com o FSR 3 escolhido aqui, o jogo desenha um pouco além da tela e mostra só o centro, '
                      'sem zoom e com a interface no tamanho normal: as bordas não se soltam ao girar a câmera '
-                     'rápido. Custa ~13% a mais de pixels. Não vale ao ligar o FSR 3 com F8 no meio do jogo, '
+                     'rápido. Custa ~28% a mais de pixels. Vale também desligado e no DLSS-G pelo F8 (a mesma imagem nos três); não liga se o FSR 3 for ligado só pelo F8, '
                      'nem com DLSS, modo PS4 Pro, HDR ou telas que não sejam 16:9.',
                      'With FSR 3 chosen here, the game draws a little beyond the screen and shows only the '
                      'centre, with no zoom and the interface at its normal size: the edges no longer break up '
-                     'when the camera turns fast. Costs ~13% more pixels. Not when FSR 3 is turned on with F8 '
+                     'when the camera turns fast. Costs ~28% more pixels. Also with F8 off and DLSS-G (the same image in all three); not when FSR 3 is turned on only with F8 '
                      'while playing, nor with DLSS, PS4 Pro mode, HDR or screens other than 16:9.'))
         self.check(f, 'fg_hudless', _('Geração de quadros sem a interface (recomendado)',
                                       'Frame generation without the interface (recommended)'),

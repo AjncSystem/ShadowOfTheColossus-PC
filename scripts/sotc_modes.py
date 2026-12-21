@@ -392,6 +392,12 @@ def main():
                 cvars.append('texturePoolReserveSystemMemMiBs=0')
         else:
             print(f'Render size {args.render}: this eboot is not {SUPPORTED}, not applied')
+    elif float(os.environ.get('SOTC_FG_OVERSCAN', '1') or 1) > 1.0 and supported:
+        # sotc (#480, #533): the overscan without a render size of its own (PS4 Pro mode keeps
+        # its render sizes): only the view, opened by k for the 16:9 window.
+        overscan = float(os.environ['SOTC_FG_OVERSCAN'])
+        writes.append((VERT_PLUS_AT - BASE, vert_plus_patch(1920, 1080, overscan)))
+        print(f'Render size: view opened {overscan:g}x at the game\'s own render size (overscan)')
     # sotc: PS4 Pro mode too (SOTC_NEO=1): its larger render targets push the game's free system
     # memory figure under the reserve as well, and with Maximum textures the streamer's constant
     # drops showed as colour garbage after loads (user, 26 Oct: 1 hour without a crash or

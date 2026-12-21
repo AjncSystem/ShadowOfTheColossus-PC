@@ -22,6 +22,15 @@ class OverscanTests(unittest.TestCase):
             self.assertEqual(env.get('SOTC_FG_OVERSCAN'), '1.133333', upscaler)
             self.assertEqual(env['SOTC_OUTPUT_RES'], '2176x1224', upscaler)
 
+    def test_on_with_pro_mode(self):
+        """PS4 Pro mode keeps its render sizes: the larger output only, the view opened alone."""
+        for upscaler in ('fsr1', 'dlss'):
+            env = self.env(upscaler=upscaler, neo=True, hdr=True)
+            self.assertEqual(env['SOTC_NEO'], '1', upscaler)
+            self.assertEqual(env.get('SOTC_FG_OVERSCAN'), '1.133333', upscaler)
+            self.assertEqual(env['SOTC_OUTPUT_RES'], '2176x1224', upscaler)
+            self.assertNotIn('SOTC_RENDER_RES', env, upscaler)
+
     def test_not_used_says_why(self):
         env = self.env(hdr_sdr=True)
         self.assertNotIn('SOTC_FG_OVERSCAN', env)

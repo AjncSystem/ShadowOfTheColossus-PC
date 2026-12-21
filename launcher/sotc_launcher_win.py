@@ -2200,11 +2200,11 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                                        'FSR 3 edges without shaking (recommended)'),
                    _('Com o FSR 3 escolhido aqui, o jogo desenha um pouco além da tela e mostra só o centro, '
                      'sem zoom e com a interface no tamanho normal: as bordas não se soltam ao girar a câmera '
-                     'rápido. Custa ~28% a mais de pixels. Não vale ao ligar o FSR 3 com F8 no meio do jogo, '
+                     'rápido. Custa ~28% a mais de pixels. Vale também desligado e no DLSS-G pelo F8 (a mesma imagem nos três); não liga se o FSR 3 for ligado só pelo F8, '
                      'nem com DLSS, modo PS4 Pro, HDR ou telas que não sejam 16:9.',
                      'With FSR 3 chosen here, the game draws a little beyond the screen and shows only the '
                      'centre, with no zoom and the interface at its normal size: the edges no longer break up '
-                     'when the camera turns fast. Costs ~28% more pixels. Not when FSR 3 is turned on with F8 '
+                     'when the camera turns fast. Costs ~28% more pixels. Also with F8 off and DLSS-G (the same image in all three); not when FSR 3 is turned on only with F8 '
                      'while playing, nor with DLSS, PS4 Pro mode, HDR or screens other than 16:9.'))
         self.check(f, 'fg_hudless', _('Geração de quadros sem a interface (recomendado)',
                                       'Frame generation without the interface (recommended)'),

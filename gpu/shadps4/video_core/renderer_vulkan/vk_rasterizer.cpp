@@ -5700,7 +5700,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
     }();
     if (hudless_on && stage.sw_stage == Shader::SwStage::Fragment && image_bindings.size() == 2 &&
         image_bindings[0].first && image_bindings[1].first &&
-        FrameGen::Current() != FrameGen::Mode::Off) {
+        (FrameGen::Current() != FrameGen::Mode::Off || Overscan::Active())) {
         const u32 ui_i = CompositeUiIndex();
         const auto& ui = texture_cache.GetImage(image_bindings[ui_i].first);
         const auto& scene = texture_cache.GetImage(image_bindings[ui_i ^ 1].first);

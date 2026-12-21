@@ -2,6 +2,7 @@
 // sotc: DLSS Frame Generation through NVIDIA Streamline, see vk_dlssg.h.
 
 #include "video_core/renderer_vulkan/vk_dlssg.h"
+#include "video_core/renderer_vulkan/sotc_overscan.h"
 #include "video_core/renderer_vulkan/vk_framegen.h"
 #include "video_core/renderer_vulkan/vk_fsr4.h"
 #include "video_core/renderer_vulkan/vk_fsrfg.h"
@@ -2255,8 +2256,15 @@ void BeforePresent(u32 frame_id, vk::Rect2D rect, vk::Extent2D extent) {
         // buffer (no scaling in the blit); otherwise, or when the frame has none, a null tag so
         // that an earlier frame's is not used.
         const FrameSlot::Hudless& h = f.hudless;
-        const bool hudless_ok =
-            h.image && h.width == rect.extent.width && h.height == rect.extent.height;
+        // sotc (#480, #533): Overscan: the window shows the centre of the frame; DLSS-G gets the
+        // depth, motion vectors and HUD-less frame of that centre.
+        const bool overscan = Overscan::Active();
+        const u32 omx = overscan ? f.width - Overscan::Inner(f.width) : 0;
+        const u32 omy = overscan ? f.height - Overscan::Inner(f.height) : 0;
+        const u32 hmx = overscan ? h.width - Overscan::Inner(h.width) : 0;
+        const u32 hmy = overscan ? h.height - Overscan::Inner(h.height) : 0;
+        const bool hudless_ok = h.image && h.width - hmx == rect.extent.width &&
+                                h.height - hmy == rect.extent.height;
         sl::Resource hudless{sl::ResourceType::eTex2d, static_cast<VkImage>(h.image), nullptr,
                              static_cast<VkImageView>(h.view),
                              static_cast<u32>(VK_IMAGE_LAYOUT_GENERAL)};
@@ -2268,8 +2276,8 @@ void BeforePresent(u32 frame_id, vk::Rect2D rect, vk::Extent2D extent) {
         hudless.flags = 0;
         hudless.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        const sl::Extent full{0, 0, f.width, f.height};
-        const sl::Extent hudless_full{0, 0, h.width, h.height};
+        const sl::Extent full{omy / 2, omx / 2, f.width - omx, f.height - omy};
+        const sl::Extent hudless_full{hmy / 2, hmx / 2, h.width - hmx, h.height - hmy};
         sl::Extent back{static_cast<u32>(std::max(rect.offset.y, 0)),
                         static_cast<u32>(std::max(rect.offset.x, 0)), rect.extent.width,
                         rect.extent.height};

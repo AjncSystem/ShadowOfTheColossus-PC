@@ -3,8 +3,7 @@
 // and FSR 1 putting out k times the window's size and the view opened by k (sotc_modes.py): FSR 3
 // frame generation works on the whole frame, the presenter shows the centre 1/k (the window's own
 // view, unchanged), and the UI is drawn again at the window's size (Rasterizer::BeginUiShadow) and
-// put over the centre, so it keeps its size and place. Only with FSR 3 frame generation and
-// without DLSS super resolution.
+// put over the centre, so it keeps its size and place. Without DLSS super resolution.
 
 #pragma once
 
@@ -26,7 +25,9 @@ inline double K() {
 }
 
 inline bool Active() {
-    return K() > 1.0 && FrameGen::Current() == FrameGen::Mode::Fsr && !Dlssg::SuperResolution();
+    // In every frame generation mode (F8 off, DLSS-G, FSR 3): the view is opened at the start, so
+    // showing the whole frame in one of them looked like a zoom out against the others.
+    return K() > 1.0 && !Dlssg::SuperResolution();
 }
 
 /// The window's size for a frame of width x height.

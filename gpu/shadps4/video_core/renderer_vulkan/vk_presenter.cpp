@@ -1569,6 +1569,17 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                     vk::Offset3D{rect.offset.x + static_cast<s32>(rect.extent.width),
                                  rect.offset.y + static_cast<s32>(rect.extent.height), 1}},
             };
+            if (Overscan::Active()) { // sotc: Overscan: what the real frames got, per 300
+                static u32 n = 0, with_hudless = 0, with_ui = 0;
+                with_hudless += frame->hudless != nullptr;
+                with_ui += frame->overscan_ui ? 1 : 0;
+                if (++n == 300) {
+                    std::fprintf(stderr, "SOTC OVERSCAN: 300 real frames, %u with the HUD-less frame, "
+                                         "%u with the UI layer (frame %ux%u)\n",
+                                 with_hudless, with_ui, frame->width, frame->height);
+                    n = with_hudless = with_ui = 0;
+                }
+            }
             if (!frame->overscan_ui || !frame->hudless ||
                 !OverscanCompose::Compose(instance, cmdbuf, frame->hudless->image,
                                           vk::ImageLayout::eGeneral,

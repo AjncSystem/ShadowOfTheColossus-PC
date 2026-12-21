@@ -620,6 +620,8 @@ private:
     VAddr overscan_ui_addr[2]{};
     u32 overscan_ui_width{}, overscan_ui_height{};
     std::unordered_map<VAddr, HudlessImage> overscan_ui_images;
+    u32 overscan_noted_draws{}; ///< the UI draws NoteUiShadow saw (DLSS SR), for KeepOverscanUi
+    bool overscan_noted_broken{};
     u32 ui_shadow_draws{};  ///< since the last composite
     bool ui_shadow_broken{}; ///< a draw into the UI layer was not redrawn since then
     bool ui_shadow_hit{};    ///< this draw renders into the UI layer

@@ -54,11 +54,13 @@ namespace Libraries::VideoOut {
 // 59.94 Hz screen the grid's 33.333 ms gains 0.034 ms per frame on the display's 33.367, so every
 // ~16 s the release crosses a real vblank and, with a millisecond of jitter, frames are shown for
 // 1 and 3 refreshes in turn: visible stutter with a flat frametime graph, until the phase moves
-// on. SOTC_VSYNC_LOCK=0 turns the lock off. Windows only (DWM timing); elsewhere it never holds.
+// on. SOTC_VSYNC_LOCK=1 turns the lock on (off by default until measured on a 59.94 Hz screen:
+// on a 60.001 Hz one the drift never showed in 4 min). Windows only (DWM timing); elsewhere it never holds.
 struct RealVblank {
     bool ok = false;
     double phase_ms = 0.0;  // time since the last real vblank
     double period_ms = 0.0; // the display's refresh period
+    long long refresh = 0; // index of the real vblank before now, from a fixed anchor
 };
 static RealVblank QueryRealVblank() {
 #ifdef _WIN32
@@ -81,7 +83,11 @@ static RealVblank QueryRealVblank() {
     if (period_ms < 3.0 || period_ms > 50.0) {
         return {};
     }
-    return {true, phase * to_ms, period_ms};
+    // sotc: DWM's cRefresh counts the frames it composed (one per present of ours, measured),
+    // not the display's refreshes; the vblank grid itself (qpcVBlank, period) is right.
+    static const double anchor = double(info.qpcVBlank);
+    const double index = std::floor((double(now.QuadPart) - anchor) / period);
+    return {true, phase * to_ms, period_ms, static_cast<long long>(index)};
 #else
     return {};
 #endif
@@ -1531,7 +1537,7 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
     // a vblank boundary; held at most one refresh (DWM may report nothing useful).
     static const bool vsync_lock = [] {
         const char* v = std::getenv("SOTC_VSYNC_LOCK");
-        return !v || v[0] != '0';
+        return v && v[0] == '1';
     }();
     static const double phase_from = [] {
         const char* v = std::getenv("SOTC_VSYNC_PHASE_MS");
@@ -1542,7 +1548,12 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
     static double held_ms = 0.0;
     static auto stats_since = std::chrono::steady_clock::now();
     bool hold = false;
-    if (vsync_lock) {
+    // sotc: refreshes between two released capped flips (1, 2, 3+), measured with the lock on
+    // or off: 2 every time is a steady 30 on 60 Hz; 1 and 3 are the stutter of #549.
+    static long long last_refresh = 0;
+    static bool have_last = false;
+    static u64 gaps[4] = {};
+    {
         const auto now = std::chrono::steady_clock::now();
         if (!due_since) {
             due_since = now;
@@ -1553,12 +1564,12 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
             logged = true;
             std::fprintf(stderr,
                          "SOTC VSYNC LOCK: display %.3f Hz (DWM); capped flips go out "
-                         "%.1f-%.1f ms after a vblank (SOTC_VSYNC_LOCK=0: off)\n",
+                         "%.1f-%.1f ms after a vblank (SOTC_VSYNC_LOCK)\n",
                          1000.0 / real.period_ms, phase_from, real.period_ms * 0.5);
         }
         const double waited =
             std::chrono::duration<double, std::milli>(now - *due_since).count();
-        if (real.ok && waited < real.period_ms &&
+        if (vsync_lock && real.ok && waited < real.period_ms &&
             (real.phase_ms < phase_from || real.phase_ms >= real.period_ms * 0.5)) {
             hold = true;
         } else {
@@ -1569,6 +1580,12 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
             }
             late += real.ok && waited >= real.period_ms;
             due_since.reset();
+            if (real.ok && have_last) {
+                const long long gap = real.refresh - last_refresh;
+                ++gaps[std::clamp<long long>(gap, 0, 3)];
+            }
+            have_last = real.ok;
+            last_refresh = real.refresh;
         }
         if (now - stats_since >= std::chrono::seconds(30)) {
             std::fprintf(stderr,
@@ -1578,6 +1595,14 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
                          static_cast<unsigned long long>(held),
                          held ? held_ms / double(held) : 0.0,
                          static_cast<unsigned long long>(late));
+            std::fprintf(stderr,
+                         "SOTC VSYNC GAPS 30 s (lock %s): refreshes between flips 0:%llu 1:%llu "
+                         "2:%llu 3+:%llu\n",
+                         vsync_lock ? "on" : "off", static_cast<unsigned long long>(gaps[0]),
+                         static_cast<unsigned long long>(gaps[1]),
+                         static_cast<unsigned long long>(gaps[2]),
+                         static_cast<unsigned long long>(gaps[3]));
+            gaps[0] = gaps[1] = gaps[2] = gaps[3] = 0;
             flips = held = late = 0;
             held_ms = 0.0;
             stats_since = now;

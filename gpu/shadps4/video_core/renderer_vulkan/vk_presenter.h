@@ -45,6 +45,8 @@ struct Frame {
     /// sotc: Overscan (sotc_overscan.h): the UI layer at the window's size, or null.
     vk::Image overscan_ui{};
     u32 overscan_ui_width{}, overscan_ui_height{};
+    vk::Image overscan_post{}; ///< the draws after the composite, or null
+    bool overscan_post_linear{};
     /// sotc: when the game last read the controller before this frame (SotcLatency), 0: unknown.
     u64 input_ns{};
 

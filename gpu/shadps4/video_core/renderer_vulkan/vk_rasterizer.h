@@ -180,7 +180,8 @@ public:
     vk::ImageView TakeHudless(VAddr address, vk::Format format);
     /// sotc: Overscan: the UI layer of this video out image at the window's size (RGBA8 UNORM,
     /// general layout, alpha = coverage), once per composite; null when none.
-    vk::Image TakeOverscanUi(VAddr address, u32& width, u32& height);
+    vk::Image TakeOverscanUi(VAddr address, u32& width, u32& height, vk::Image& post,
+                             bool& post_linear);
 
 private:
     void PrepareRenderState(const GraphicsPipeline* pipeline);
@@ -620,6 +621,10 @@ private:
     VAddr overscan_ui_addr[2]{};
     u32 overscan_ui_width{}, overscan_ui_height{};
     std::unordered_map<VAddr, HudlessImage> overscan_ui_images;
+    bool BeginOverscanPost(const GraphicsPipeline* pipeline, const RenderState& state);
+    VAddr overscan_post_vo{};
+    u32 overscan_post_draws{};
+    std::unordered_map<VAddr, HudlessImage> overscan_post_images, overscan_post_rgba;
     u32 ui_shadow_draws{};  ///< since the last composite
     bool ui_shadow_broken{}; ///< a draw into the UI layer was not redrawn since then
     bool ui_shadow_hit{};    ///< this draw renders into the UI layer

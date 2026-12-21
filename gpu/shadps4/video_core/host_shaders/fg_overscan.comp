@@ -9,9 +9,14 @@ layout (local_size_x = 8, local_size_y = 8) in;
 
 layout (binding = 0, set = 0, rgba8) uniform image2D frame;
 layout (binding = 1, set = 0, rgba8) uniform readonly image2D ui_layer; // sRGB bytes
+// The draws the game makes over its final image after the composite (subtitles), drawn again at
+// this size over a transparent start; post_linear: their bytes are linear (an sRGB video out).
+layout (binding = 2, set = 0, rgba8) uniform readonly image2D post_layer;
 
 layout (push_constant) uniform Params {
     uvec2 size;
+    uint has_post;
+    uint post_linear;
 } pc;
 
 vec3 toLinear(vec3 c) {
@@ -29,9 +34,16 @@ void main() {
         return;
     }
     const vec4 ui = imageLoad(ui_layer, at);
-    if (ui.a == 0.0 && all(equal(ui.rgb, vec3(0.0)))) {
+    const vec4 post = pc.has_post != 0u ? imageLoad(post_layer, at) : vec4(0.0);
+    const bool no_ui = ui.a == 0.0 && all(equal(ui.rgb, vec3(0.0)));
+    const bool no_post = post.a == 0.0 && all(equal(post.rgb, vec3(0.0)));
+    if (no_ui && no_post) {
         return;
     }
-    const vec3 scene = toLinear(imageLoad(frame, at).rgb);
-    imageStore(frame, at, vec4(toSrgb(scene * (1.0 - ui.a) + toLinear(ui.rgb)), 1.0));
+    vec3 c = toLinear(imageLoad(frame, at).rgb);
+    c = c * (1.0 - ui.a) + toLinear(ui.rgb);
+    // Drawn with the game's own blend over transparent black: premultiplied as well.
+    const vec3 post_rgb = pc.post_linear != 0u ? post.rgb : toLinear(post.rgb);
+    c = c * (1.0 - post.a) + post_rgb;
+    imageStore(frame, at, vec4(toSrgb(c), 1.0));
 }

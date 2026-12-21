@@ -205,7 +205,7 @@ static bool Init(const Instance& instance) {
     }
     g.failed = true;
     const vk::Device device = instance.GetDevice();
-    std::array<vk::DescriptorSetLayoutBinding, 2> bindings{};
+    std::array<vk::DescriptorSetLayoutBinding, 3> bindings{};
     for (u32 i = 0; i < bindings.size(); ++i) {
         bindings[i] = {.binding = i,
                        .descriptorType = vk::DescriptorType::eStorageImage,
@@ -224,7 +224,7 @@ static bool Init(const Instance& instance) {
     const vk::DescriptorSetLayout layouts[] = {*g.set_layout};
     const vk::PushConstantRange push{.stageFlags = vk::ShaderStageFlagBits::eCompute,
                                      .offset = 0,
-                                     .size = 2 * sizeof(u32)};
+                                     .size = 4 * sizeof(u32)};
     auto [r2, layout] = device.createPipelineLayoutUnique({.setLayoutCount = 1,
                                                            .pSetLayouts = layouts,
                                                            .pushConstantRangeCount = 1,
@@ -297,7 +297,8 @@ static bool Work(const Instance& instance, u32 w, u32 h) {
 
 static bool Compose(const Instance& instance, vk::CommandBuffer cmdbuf, vk::Image src,
                     vk::ImageLayout src_layout, s32 src_w, s32 src_h, vk::Image ui, u32 ui_w,
-                    u32 ui_h, vk::Image dst, const vk::Rect2D& rect) {
+                    u32 ui_h, vk::Image post, bool post_linear, vk::Image dst,
+                    const vk::Rect2D& rect) {
     if (!ui || !Init(instance) || !Work(instance, ui_w, ui_h)) {
         return false;
     }
@@ -337,9 +338,11 @@ static bool Compose(const Instance& instance, vk::CommandBuffer cmdbuf, vk::Imag
             vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite,
             vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eGeneral);
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *g.pipeline);
+    const vk::ImageView post_view = post ? View(instance, post) : vk::ImageView{};
     const vk::DescriptorImageInfo infos[] = {
         {.imageView = g.work_view, .imageLayout = vk::ImageLayout::eGeneral},
-        {.imageView = ui_view, .imageLayout = vk::ImageLayout::eGeneral}};
+        {.imageView = ui_view, .imageLayout = vk::ImageLayout::eGeneral},
+        {.imageView = post_view ? post_view : ui_view, .imageLayout = vk::ImageLayout::eGeneral}};
     const std::array writes{
         vk::WriteDescriptorSet{.dstBinding = 0,
                                .descriptorCount = 1,
@@ -348,9 +351,13 @@ static bool Compose(const Instance& instance, vk::CommandBuffer cmdbuf, vk::Imag
         vk::WriteDescriptorSet{.dstBinding = 1,
                                .descriptorCount = 1,
                                .descriptorType = vk::DescriptorType::eStorageImage,
-                               .pImageInfo = &infos[1]}};
+                               .pImageInfo = &infos[1]},
+        vk::WriteDescriptorSet{.dstBinding = 2,
+                               .descriptorCount = 1,
+                               .descriptorType = vk::DescriptorType::eStorageImage,
+                               .pImageInfo = &infos[2]}};
     cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *g.layout, 0, writes);
-    const u32 size[2] = {ui_w, ui_h};
+    const u32 size[4] = {ui_w, ui_h, post_view ? 1u : 0u, post_linear ? 1u : 0u};
     cmdbuf.pushConstants(*g.layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(size), size);
     cmdbuf.dispatch((ui_w + 7) / 8, (ui_h + 7) / 8, 1);
     barrier(g.work, vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eTransferRead,
@@ -1252,8 +1259,19 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         frame->hudless = &hudless;
         frame->overscan_ui = Overscan::Active() && !frame->is_hdr
                                  ? rasterizer->TakeOverscanUi(cpu_address, frame->overscan_ui_width,
-                                                              frame->overscan_ui_height)
+                                                              frame->overscan_ui_height,
+                                                              frame->overscan_post,
+                                                              frame->overscan_post_linear)
                                  : vk::Image{};
+        if (Overscan::Active()) {
+            static u32 n = 0, with_ui = 0;
+            with_ui += frame->overscan_ui ? 1 : 0;
+            if (++n % 300 == 0) {
+                std::fprintf(stderr, "SOTC OVERSCAN: %u of 300 frames with the UI layer (frame %ux%u)\n",
+                             with_ui, frame->width, frame->height);
+                with_ui = 0;
+            }
+        }
         Dlssg::NoteHudless(frame->id, hudless.image, hudless.image_view,
                            swapchain.GetSurfaceFormat().format, hudless.width, hudless.height);
         // sotc: SOTC_SHOT_HUDLESS=<file>: when the file appears it is removed and this game frame
@@ -1575,6 +1593,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                                           static_cast<s32>(frame->width),
                                           static_cast<s32>(frame->height), frame->overscan_ui,
                                           frame->overscan_ui_width, frame->overscan_ui_height,
+                                          frame->overscan_post, frame->overscan_post_linear,
                                           swapchain_image, rect)) {
                 cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal,
                                  swapchain_image, vk::ImageLayout::eTransferDstOptimal, blit,
@@ -1897,7 +1916,8 @@ bool Presenter::PresentGenerated(Frame* frame) {
         !OverscanCompose::Compose(instance, cmdbuf, generated, vk::ImageLayout::eGeneral,
                                   static_cast<s32>(frame->width), static_cast<s32>(frame->height),
                                   frame->overscan_ui, frame->overscan_ui_width,
-                                  frame->overscan_ui_height, swapchain_image, rect)) {
+                                  frame->overscan_ui_height, frame->overscan_post,
+                                  frame->overscan_post_linear, swapchain_image, rect)) {
         cmdbuf.blitImage(generated, vk::ImageLayout::eGeneral, swapchain_image,
                          vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
     }
@@ -2074,6 +2094,7 @@ Frame* Presenter::GetRenderFrame(bool game_frame) {
     }
     frame->hudless = nullptr;
     frame->overscan_ui = vk::Image{};
+    frame->overscan_post = vk::Image{};
 
     return frame;
 }

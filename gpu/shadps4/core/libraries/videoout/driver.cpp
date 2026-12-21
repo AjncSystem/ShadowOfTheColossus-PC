@@ -256,17 +256,32 @@ public:
         }
         known = true;
         const double period = double(ps) / 1e9;
-        double anchor = g_anchor_ms.load(std::memory_order_relaxed);
+        const double anchor = g_anchor_ms.load(std::memory_order_relaxed);
         const double now = NowMs();
-        if (anchor < 0.0) {
-            // No phase from DWM: a grid of our own at the exact rate (no drift; the phase is
-            // whatever the first flip had).
+        // The vblank grid as an offset from a fixed origin, so the vblank index keeps counting
+        // when DWM reports a newer vblank (its last one moves every frame we present: counting
+        // from it took the index back and stalled the game at the first test).
+        double offset;
+        if (anchor >= 0.0) {
+            offset = std::fmod(anchor, period);
+        } else {
             if (own_anchor < 0.0) {
-                own_anchor = now - period * 0.5;
+                own_anchor = now - period * 0.5; // no phase from DWM: a grid at the exact rate
             }
-            anchor = own_anchor;
+            offset = std::fmod(own_anchor, period);
         }
-        const double since = now - anchor;
+        if (have_offset) {
+            // Stay on the same side of the wrap as the offset used so far.
+            while (offset - last_offset > period * 0.5) {
+                offset -= period;
+            }
+            while (last_offset - offset > period * 0.5) {
+                offset += period;
+            }
+        }
+        last_offset = offset;
+        have_offset = true;
+        const double since = now - offset;
         const long long index = static_cast<long long>(std::floor(since / period));
         const double phase = since - double(index) * period;
         if (fps != last_fps) {
@@ -281,6 +296,11 @@ public:
             const char* v = std::getenv("SOTC_DISPLAY_PHASE_MS");
             return v ? std::clamp(std::strtod(v, nullptr), 0.0, 8.0) : 0.5;
         }();
+        // Never hold a frame long: 100 ms after the last flip it goes (and the count restarts).
+        if (now - last_release_ms > 100.0) {
+            synced = false;
+            return true;
+        }
         return index > target - 1 || (index == target - 1 && phase >= phase_from);
     }
     // After the flip went out (only when Due said known).
@@ -318,13 +338,16 @@ public:
         const long long step = static_cast<long long>(std::floor(acc + 1e-9));
         acc -= double(step);
         target = shown + std::max<long long>(step, 1);
+        last_release_ms = NowMs();
         synced = true;
     }
 
 private:
     bool synced = false;
     long long target = 0, current = 0;
-    double acc = 0.0, last_fps = 0.0, own_anchor = -1.0, stats_ms = 0.0;
+    double acc = 0.0, last_fps = 0.0, own_anchor = -1.0, stats_ms = 0.0, last_offset = 0.0;
+    double last_release_ms = 0.0;
+    bool have_offset = false;
     long long last_shown = 0;
     unsigned long long steps[5] = {}, late = 0;
 };

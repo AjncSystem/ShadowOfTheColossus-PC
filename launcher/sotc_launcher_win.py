@@ -1264,12 +1264,20 @@ def game_environment(s):
     # playing: the render size is set at the start) the game renders a little more than the window
     # (the smallest 16:9 grid size at least 12% wider), with its view opened as much, and the window
     # shows the centre, unchanged: the edges FSR 3 used to guess (they shook when the camera turned
-    # fast) are real scene. 16:9 outputs of 1080p and up, FSR 1 path, no PS4 Pro mode, no HDR.
-    overscan = fg_overscan_size(output, framegen, upscaler, env, s)
-    if overscan:
-        env['SOTC_FG_OVERSCAN'] = f'{int(overscan.split("x")[0]) / int(output.split("x")[0]):.6f}'
-        env['SOTC_RENDER_RES'] = overscan
-        env['SOTC_OUTPUT_RES'] = overscan
+    # fast) are real scene. 16:9 outputs of 1080p and up, FSR 1, DLSS or FSR 4, no PS4 Pro mode,
+    # no HDR; otherwise the note says why it is not used (fg_overscan_off_reason).
+    if s.get('fg_overscan', True) and framegen != 'off':
+        why = fg_overscan_off_reason(s, framegen, upscaler, output, env['SOTC_NEO'] == '1')
+        if why:
+            note = f"FSR 3 edges setting on but not used: {why}"
+            env['SOTC_NOTE'] = f"{env['SOTC_NOTE']}; {note}" if env.get('SOTC_NOTE') else note
+        else:
+            overscan = fg_overscan_size(output)
+            env['SOTC_FG_OVERSCAN'] = f'{int(overscan.split("x")[0]) / int(output.split("x")[0]):.6f}'
+            env['SOTC_OUTPUT_RES'] = overscan
+            # DLSS / FSR 4 render below their (now larger) output by their factor, FSR 1 at it.
+            env['SOTC_RENDER_RES'] = (dlss_render(overscan, s.get('dlss_mode'))
+                                      if upscaler in ('dlss', 'fsr4') else overscan)
     # DLSS: FSR 1 stays the upscaler of frames without the game's scene (menus) and the fallback
     # without an RTX card or the NVIDIA DLLs.
     env['BB_FSR1'] = '1' if upscaler in ('fsr1', 'dlss', 'fsr4') else '0'
@@ -1335,19 +1343,30 @@ def dlss_render(output, mode):
     return f'{rw}x{rh}'
 
 
-def fg_overscan_size(output, framegen, upscaler, env, s):
-    """The render size of the FSR 3 overscan for this output, '' when it does not apply."""
-    if framegen != 'fsr' or not s.get('fg_overscan', True) or upscaler != 'fsr1':
-        return ''
-    if env.get('SOTC_NEO') == '1' or s.get('hdr') or s.get('hdr_sdr') or \
-            env.get('SOTC_RENDER_RES', output) != output:
-        return ''
+def fg_overscan_off_reason(s, framegen, upscaler, output, neo):
+    """Why the FSR 3 overscan (fg_overscan) does not apply to these settings, '' when it does. Only
+    asked when the setting is on."""
+    if framegen != 'fsr':
+        return _('a geração de quadros escolhida não é FSR 3', 'the frame generation chosen is not FSR 3')
+    if neo:
+        return _('o modo PS4 Pro está ligado', 'PS4 Pro mode is on')
+    if s.get('hdr') or s.get('hdr_sdr'):
+        return _('o HDR está ligado', 'HDR is on')
+    if upscaler not in ('fsr1', 'dlss', 'fsr4'):
+        return _('o upscaler escolhido não é FSR 1, DLSS ou FSR 4', 'the upscaler is not FSR 1, DLSS or FSR 4')
     try:
         w, h = map(int, output.split('x'))
     except ValueError:
-        return ''
+        return _('a saída é a janela', 'the output is the window')
     if w * 9 != h * 16 or h < 1080:
-        return ''
+        return _(f'a saída {output} não é 16:9 de 1080p para cima', f'the output {output} is not 16:9 at 1080p or more')
+    return ''
+
+
+def fg_overscan_size(output):
+    """The output (and FSR 1 render) size of the FSR 3 overscan: the smallest 16:9 size on a 128
+    wide step at least 12% wider than the output."""
+    w, h = map(int, output.split('x'))
     ow = w + 128
     while ow < w * 1.12:
         ow += 128
@@ -1976,6 +1995,21 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             self.var('upscaler').get(), self.var('neo').get(), self.var('output_res').get(),
             self.var('dlss_mode').get()))
 
+    def show_fg_overscan_hint(self):
+        """Says when "FSR 3 edges without shaking" is ticked but these settings do not use it."""
+        if not hasattr(self, 'fg_overscan_hint'):
+            return
+        why = ''
+        framegen = self.var('framegen').get()
+        if self.var('fg_overscan').get() and framegen != 'off':
+            values = {k: self.var(k).get() for k in ('hdr', 'hdr_sdr')}
+            output = self.var('output_res').get()
+            why = fg_overscan_off_reason(values, framegen, self.var('upscaler').get(), output,
+                                         bool(self.var('neo').get()) and not is_wide(output))
+        self.fg_overscan_hint.configure(text=_(f'⚠ Bordas do FSR 3 sem tremor: não vale agora, porque {why}.',
+                                               f'⚠ FSR 3 edges without shaking: not used now, because {why}.')
+                                        if why else '')
+
     def show_vram_profile_hint(self):
         """What the video memory profile does with the card found."""
         if not hasattr(self, 'vram_profile_hint'):
@@ -2200,12 +2234,18 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                                        'FSR 3 edges without shaking (recommended)'),
                    _('Com o FSR 3 escolhido aqui, o jogo desenha um pouco além da tela e mostra só o centro, '
                      'sem zoom e com a interface no tamanho normal: as bordas não se soltam ao girar a câmera '
-                     'rápido. Custa ~28% a mais de pixels. Vale também desligado e no DLSS-G pelo F8 (a mesma imagem nos três); não liga se o FSR 3 for ligado só pelo F8, '
-                     'nem com DLSS, modo PS4 Pro, HDR ou telas que não sejam 16:9.',
+                     'rápido. Custa ~28% a mais de pixels. Vale com FSR 1, DLSS ou FSR 4, e também desligado e no DLSS-G pelo F8 (a mesma imagem nos três); não liga se o FSR 3 for ligado só pelo F8, '
+                     'nem com modo PS4 Pro, HDR ou telas que não sejam 16:9.',
                      'With FSR 3 chosen here, the game draws a little beyond the screen and shows only the '
                      'centre, with no zoom and the interface at its normal size: the edges no longer break up '
-                     'when the camera turns fast. Costs ~28% more pixels. Also with F8 off and DLSS-G (the same image in all three); not when FSR 3 is turned on only with F8 '
-                     'while playing, nor with DLSS, PS4 Pro mode, HDR or screens other than 16:9.'))
+                     'when the camera turns fast. Costs ~28% more pixels. Works with FSR 1, DLSS or FSR 4, and also with F8 off and DLSS-G (the same image in all three); not when FSR 3 is turned on only with F8 '
+                     'while playing, nor with PS4 Pro mode, HDR or screens other than 16:9.'))
+        self.fg_overscan_hint = self.ttk.Label(f, text='', style='Muted.TLabel', wraplength=self.px(420),
+                                               justify='left')
+        self.fg_overscan_hint.grid(row=self.next_row(f), column=0, columnspan=2, sticky='w', pady=(0, 2))
+        for key in ('fg_overscan', 'framegen', 'upscaler', 'neo', 'output_res', 'hdr', 'hdr_sdr'):
+            self.var(key).trace_add('write', lambda *_a: self.show_fg_overscan_hint())
+        self.show_fg_overscan_hint()
         self.check(f, 'fg_hudless', _('Geração de quadros sem a interface (recomendado)',
                                       'Frame generation without the interface (recommended)'),
                    _('Gera os quadros intermediários só com a cena e põe a interface por cima, sem interpolá-la: '

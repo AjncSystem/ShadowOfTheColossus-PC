@@ -2414,7 +2414,11 @@ void Rasterizer::KeepOverscanUi() {
     const u32 draws = std::exchange(ui_shadow_draws, 0);
     const bool broken = std::exchange(ui_shadow_broken, false);
     auto& target = overscan_ui_images[hudless_vo];
-    const u32 w = Overscan::Inner(hudless_vo_width), h = Overscan::Inner(hudless_vo_height);
+    u32 w = 0, h = 0; // the window's size (DLSS super resolution: the video out may differ)
+    if (!Overscan::Window(w, h)) {
+        w = Overscan::Inner(hudless_vo_width);
+        h = Overscan::Inner(hudless_vo_height);
+    }
     if (broken || (draws && (ui_shadow.width != w || ui_shadow.height != h))) {
         target.fresh = false;
         return;
@@ -6569,7 +6573,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             (rt_address == overscan_ui_addr[0] || rt_address == overscan_ui_addr[1]) &&
             image->info.size.width == overscan_ui_width &&
             image->info.size.height == overscan_ui_height;
-        if (overscan_ui) {
+        if (overscan_ui && !Overscan::Window(ui_shadow_width, ui_shadow_height)) {
             ui_shadow_width = Overscan::Inner(image->info.size.width);
             ui_shadow_height = Overscan::Inner(image->info.size.height);
         }

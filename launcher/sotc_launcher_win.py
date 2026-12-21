@@ -223,7 +223,7 @@ APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), '
                 'mouse_sens': '1.0', 'mouse_invert': False, 'neo': False, 'fx_vignette': True,
                 'fx_fog': True, 'fx_ssao': True, 'fx_motionblur': False, 'engine_cvars': '', 'perf_culling': True,
                 'perf_record_thread': True, 'perf_dma': True, 'gpu_submit': 'auto', 'vram_use': 'normal', 'vram_profile': 'auto', 'gpu_vram_mb': 0, 'volume': '100', 'shadow_reuse': '0', 'grass_shadows': '2', 'grass_distance': '1', 'grass_height': '1', 'weed_distance': '1', 'weed_height': '1', 'grass_fade': '1', 'grass_detail': '1', 'library_dirs': [], 'keys': {},
-                'auto_setup': True, 'dlc_dir': '', 'framegen': 'off', 'fg_hudless': True, 'fg_overscan': True, 'fg_mult': '2',
+                'auto_setup': True, 'dlc_dir': '', 'framegen': 'off', 'fg_hudless': True, 'fg_overscan': True, 'fg_display_rate': False, 'fg_mult': '2',
                 'dlss_mode': 'quality', 'dlss_sharpen': '0', 'dlss_ui_sharpen': '3', 'dlss_sky_sharpen': '2',
                 'dlss_compare': False, 'hdr_sdr': False,
                 'check_updates': True, 'skip_version': '', 'play_mode': 'custom', 'exit_backup': True, 'news_seen': '', 'expert_view': False, 'windows_title_bar': False, 'game_monitor': '', 'minimize_to_tray': False, 'display_hz': 'auto'}
@@ -1171,6 +1171,9 @@ def game_environment(s):
     # Lucas-blip-png's option (#206, #210): on by default since 0.80 (bb-probe turns it on by
     # itself); unticked, SOTC_FG_HUDLESS=0 turns it off.
     env['SOTC_FG_HUDLESS'] = '1' if s.get('fg_hudless', True) else '0'
+    # FSR 3 paced by the monitor's rate (36/72 at 144 Hz, driver.cpp FrameGenRate): off by default,
+    # the frame rate chosen (30/60) wins; at 144 Hz that can shake, 120 Hz does not.
+    env['SOTC_FG_DISPLAY_RATE'] = '1' if s.get('fg_display_rate') else '0'
     fg_mult = str(s.get('fg_mult') or '2')  # DLSS-G multiplier (#314)
     if fg_mult == 'dynamic':
         env['SOTC_DLSSG_MODE'] = 'dynamic'
@@ -2230,6 +2233,10 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.check(f, 'hdr', _('HDR', 'HDR'),
                    _('Saída HDR10 e a renderização HDR do jogo. Ligue o HDR do Windows antes de jogar.',
                      'HDR10 output and the game\'s HDR rendering. Turn on Windows HDR before playing.'))
+        self.check(f, 'fg_display_rate', _('FSR 3: ritmo pela taxa do monitor (ex.: 36/72 FPS a 144 Hz, mais liso)',
+                                           "FSR 3: pace by the monitor's rate (e.g. 36/72 FPS at 144 Hz, smoother)"),
+                   _('Desligada, o jogo fica em 30/60 FPS; a 144 Hz isso pode tremer, a 120 Hz não treme.',
+                     'Off, the game stays at 30/60 FPS; at 144 Hz that can shake, at 120 Hz it does not.'))
         self.check(f, 'fg_overscan', _('Bordas do FSR 3 sem tremor (recomendado)',
                                        'FSR 3 edges without shaking (recommended)'),
                    _('Com o FSR 3 escolhido aqui, o jogo desenha um pouco além da tela e mostra só o centro, '
@@ -3945,7 +3952,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
     LIVE_KEYS = ('fps_mode', 'framegen', 'textures', 'shadow_reuse', 'volume', 'upscaler', 'sharpness', 'enhance', 'rumble',
                  'fullscreen', 'show_fps', 'output_res', 'dlss_mode', 'dlss_sharpen', 'neo', 'hdr', 'af16',
                  'present_mode', 'fx_fog', 'fx_vignette', 'fx_ssao', 'fx_motionblur', 'fps_dynamic', 'fg_mult',
-                 'fg_hudless', 'fg_overscan', 'vram_use', 'grass_detail', 'grass_distance', 'grass_height', 'weed_distance',
+                 'fg_hudless', 'fg_overscan', 'fg_display_rate', 'vram_use', 'grass_detail', 'grass_distance', 'grass_height', 'weed_distance',
                  'weed_height', 'grass_shadows', 'grass_fade', 'audio_channels', 'audio_lfe', 'sound_firmware',
                  'mouse', 'mouse_sens', 'mouse_invert', 'button_icons', 'ui_language', 'language', 'skip_logos',
                  'skip_film', 'play_mode', 'debug_menu', 'debug_watch', 'dlss_compare')

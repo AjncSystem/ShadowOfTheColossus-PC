@@ -247,11 +247,12 @@ static void StartWatcher() {
 // must be the monitor's refresh over an even number or the frames are shown for 1 and 2 refreshes
 // in turn (60 and 120 on 144 Hz shook: letters and fast camera turns). The paced rate becomes
 // hz / (2n), the closest to the chosen one: 72 for 60 on 144 Hz, 36 for 30 on 144 Hz, 60 and 30 on
-// 120 Hz, 30 on 60 Hz. The game's logic follows the real time. SOTC_FG_DISPLAY_RATE=0: off.
+// 120 Hz, 30 on 60 Hz. The game's logic follows the real time. Off unless SOTC_FG_DISPLAY_RATE=1
+// (the launcher's "FSR 3: pace by the monitor's rate", unticked by default: players wanted 30/60).
 static double FrameGenRate(double fps) {
     static const bool on = [] {
         const char* v = std::getenv("SOTC_FG_DISPLAY_RATE");
-        return !v || v[0] != '0';
+        return v && v[0] == '1';
     }();
     const u64 ps = g_period_ps.load(std::memory_order_relaxed);
     if (!on || ps == 0 || Vulkan::FrameGen::Current() != Vulkan::FrameGen::Mode::Fsr) {

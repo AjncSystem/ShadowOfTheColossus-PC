@@ -25,6 +25,13 @@ class FpsModeTests(unittest.TestCase):
                              (modes, cap, limit), fps_mode)
         self.assertEqual(self.env('60', af16=False)['SOTC_MODES'], 'fps60game,grassbuf')
 
+    def test_fsr3_display_rate(self):
+        """FSR 3 pacing by the monitor's rate (36/72 at 144 Hz): off by default, on when ticked."""
+        self.assertFalse(launcher.APP_DEFAULTS['fg_display_rate'])
+        self.assertEqual(self.env('30')['SOTC_FG_DISPLAY_RATE'], '0')
+        env = launcher.game_environment({**launcher.APP_DEFAULTS, 'fg_display_rate': True})
+        self.assertEqual(env['SOTC_FG_DISPLAY_RATE'], '1')
+
 
 if __name__ == '__main__':
     unittest.main()

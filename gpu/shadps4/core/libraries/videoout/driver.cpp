@@ -11,6 +11,17 @@
 #include <thread>
 #include <vector>
 #include <cstring>
+#include <cmath>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <dwmapi.h>
+#endif
 #include "common/assert.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -37,6 +48,44 @@ extern std::unique_ptr<Vulkan::Presenter> presenter;
 extern std::unique_ptr<AmdGpu::Liverpool> liverpool;
 
 namespace Libraries::VideoOut {
+
+// sotc (#549, #530): the real display's vblank phase, for the 30 FPS cap. The capped flips are
+// counted on the emulated vblank grid (a timer at BB_VBLANK_HZ), which is not the display's: on a
+// 59.94 Hz screen the grid's 33.333 ms gains 0.034 ms per frame on the display's 33.367, so every
+// ~16 s the release crosses a real vblank and, with a millisecond of jitter, frames are shown for
+// 1 and 3 refreshes in turn: visible stutter with a flat frametime graph, until the phase moves
+// on. SOTC_VSYNC_LOCK=0 turns the lock off. Windows only (DWM timing); elsewhere it never holds.
+struct RealVblank {
+    bool ok = false;
+    double phase_ms = 0.0;  // time since the last real vblank
+    double period_ms = 0.0; // the display's refresh period
+};
+static RealVblank QueryRealVblank() {
+#ifdef _WIN32
+    DWM_TIMING_INFO info{};
+    info.cbSize = sizeof(info);
+    if (FAILED(DwmGetCompositionTimingInfo(nullptr, &info)) || info.qpcRefreshPeriod == 0 ||
+        info.qpcVBlank == 0) {
+        return {};
+    }
+    LARGE_INTEGER now{}, freq{};
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    const double period = double(info.qpcRefreshPeriod);
+    double phase = std::fmod(double(now.QuadPart) - double(info.qpcVBlank), period);
+    if (phase < 0.0) {
+        phase += period;
+    }
+    const double to_ms = 1000.0 / double(freq.QuadPart);
+    const double period_ms = period * to_ms;
+    if (period_ms < 3.0 || period_ms > 50.0) {
+        return {};
+    }
+    return {true, phase * to_ms, period_ms};
+#else
+    return {};
+#endif
+}
 
 // sotc: printf into the SOTC_FPS report, which is written to stderr in one go.
 [[gnu::format(printf, 2, 3)]] static void ReportPrintf(std::string& out, const char* format, ...) {
@@ -1473,6 +1522,70 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
     });
 }
 
+// sotc (#549, #530): a due capped flip goes out only in the first half of the real refresh.
+// Returns true to hold it this tick. Kept out of PresentThread (LLVM 23's ThinLTO crashed on
+// the debug info of the inlined version).
+[[gnu::noinline]] static bool VsyncLockHold() {
+    // sotc (#549, #530): a due capped flip goes out only in the first half of the real
+    // refresh (from SOTC_VSYNC_PHASE_MS after a vblank, default 0.5), so it never sits on
+    // a vblank boundary; held at most one refresh (DWM may report nothing useful).
+    static const bool vsync_lock = [] {
+        const char* v = std::getenv("SOTC_VSYNC_LOCK");
+        return !v || v[0] != '0';
+    }();
+    static const double phase_from = [] {
+        const char* v = std::getenv("SOTC_VSYNC_PHASE_MS");
+        return v ? std::clamp(std::strtod(v, nullptr), 0.0, 8.0) : 0.5;
+    }();
+    static std::optional<std::chrono::steady_clock::time_point> due_since;
+    static u64 held = 0, late = 0, flips = 0;
+    static double held_ms = 0.0;
+    static auto stats_since = std::chrono::steady_clock::now();
+    bool hold = false;
+    if (vsync_lock) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!due_since) {
+            due_since = now;
+        }
+        const RealVblank real = QueryRealVblank();
+        static bool logged = false;
+        if (real.ok && !logged) {
+            logged = true;
+            std::fprintf(stderr,
+                         "SOTC VSYNC LOCK: display %.3f Hz (DWM); capped flips go out "
+                         "%.1f-%.1f ms after a vblank (SOTC_VSYNC_LOCK=0: off)\n",
+                         1000.0 / real.period_ms, phase_from, real.period_ms * 0.5);
+        }
+        const double waited =
+            std::chrono::duration<double, std::milli>(now - *due_since).count();
+        if (real.ok && waited < real.period_ms &&
+            (real.phase_ms < phase_from || real.phase_ms >= real.period_ms * 0.5)) {
+            hold = true;
+        } else {
+            ++flips;
+            if (waited > 0.0) {
+                ++held;
+                held_ms += waited;
+            }
+            late += real.ok && waited >= real.period_ms;
+            due_since.reset();
+        }
+        if (now - stats_since >= std::chrono::seconds(30)) {
+            std::fprintf(stderr,
+                         "SOTC VSYNC LOCK 30 s: %llu flips, %llu held (avg %.1f ms), %llu "
+                         "released after a full refresh\n",
+                         static_cast<unsigned long long>(flips),
+                         static_cast<unsigned long long>(held),
+                         held ? held_ms / double(held) : 0.0,
+                         static_cast<unsigned long long>(late));
+            flips = held = late = 0;
+            held_ms = 0.0;
+            stats_since = now;
+        }
+    }
+    return hold;
+}
+
 void VideoOutDriver::PresentThread(std::stop_token token) {
     const std::chrono::nanoseconds vblank_period(1000000000 /
                                                  EmulatorSettings.GetVblankFrequency());
@@ -1629,6 +1742,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         } else {
             const u64 interval = u64(flip_rate + 1) * vblanks_per_60hz;
             take_request = vblank_status.count - last_flip_vblank >= interval;
+            // sotc (#549, #530): held to the real refresh (VsyncLockHold).
+            if (take_request && peek_arrival()) {
+                take_request = !VsyncLockHold();
+            }
         }
         const auto request = take_request ? receive_request() : Request{};
         if (!request) {

@@ -163,6 +163,24 @@ static vk::Rect2D FitImage(s32 frame_width, s32 frame_height, s32 swapchain_widt
     return vk::Rect2D{{offset_x, offset_y}, {dst_width, dst_height}};
 }
 
+// sotc (#480, #533): FSR 3 overscan. With SOTC_FG_OVERSCAN=<k> the game renders k times the
+// window's size with its view opened by k (scripts/sotc_modes.py), so the window's own view is the
+// centre 1/k of the frame and the strip around it is real scene, not guessed. Frame generation
+// works on the whole frame; only the centre is shown, the game and the generated frames alike.
+static std::array<vk::Offset3D, 2> OverscanSource(s32 width, s32 height) {
+    static const double k = [] {
+        const char* v = std::getenv("SOTC_FG_OVERSCAN");
+        const double n = v ? std::strtod(v, nullptr) : 1.0;
+        return std::clamp(n, 1.0, 1.5);
+    }();
+    s32 mx = 0, my = 0;
+    if (k > 1.0 && FrameGen::Current() == FrameGen::Mode::Fsr) {
+        mx = static_cast<s32>(std::lround(width * (1.0 - 1.0 / k) / 2.0));
+        my = static_cast<s32>(std::lround(height * (1.0 - 1.0 / k) / 2.0));
+    }
+    return {vk::Offset3D{mx, my, 0}, vk::Offset3D{width - mx, height - my, 1}};
+}
+
 [[nodiscard]] vk::ImageBlit MakeImageBlitFit(s32 frame_width, s32 frame_height, s32 swapchain_width,
                                              s32 swapchain_height) {
     const auto& dst_rect = FitImage(frame_width, frame_height, swapchain_width, swapchain_height);
@@ -1344,9 +1362,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             const auto rect = FitImage(frame->width, frame->height, extent.width, extent.height);
             const vk::ImageBlit blit{
                 .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-                .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
-                                         vk::Offset3D{static_cast<s32>(frame->width),
-                                                      static_cast<s32>(frame->height), 1}},
+                .srcOffsets = OverscanSource(static_cast<s32>(frame->width),
+                                             static_cast<s32>(frame->height)),
                 .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
                 .dstOffsets = std::array{
                     vk::Offset3D{rect.offset.x, rect.offset.y, 0},
@@ -1656,9 +1673,8 @@ bool Presenter::PresentGenerated(Frame* frame) {
     const auto rect = FitImage(frame->width, frame->height, extent.width, extent.height);
     const vk::ImageBlit blit{
         .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-        .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
-                                 vk::Offset3D{static_cast<s32>(frame->width),
-                                              static_cast<s32>(frame->height), 1}},
+        .srcOffsets =
+            OverscanSource(static_cast<s32>(frame->width), static_cast<s32>(frame->height)),
         .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
         .dstOffsets =
             std::array{vk::Offset3D{rect.offset.x, rect.offset.y, 0},

@@ -228,11 +228,13 @@ def is_tall(w, h):
     return h * 16 > w * 9 * 1.02
 
 
-def vert_plus_patch(w, h):
-    """The projection rewrite for a WxH window (VERT_PLUS_AT), padded with int3."""
+def vert_plus_patch(w, h, overscan=1.0):
+    """The projection rewrite for a WxH window (VERT_PLUS_AT), padded with int3. overscan > 1: the
+    view opened that much both ways (FSR 3 overscan: the window's view is the centre 1/overscan)."""
     bits = struct.unpack('<I', struct.pack('<f', w / h))[0]
+    invk = min(w / h * RENDER_BASE[1] / RENDER_BASE[0], 1.0) / overscan
     code = bytes.fromhex(VERT_PLUS_CODE.format(ADD=struct.pack('<I', (4 - bits) & 0xffffffff).hex(),
-                                               INVK=struct.pack('<f', w / h * RENDER_BASE[1] / RENDER_BASE[0]).hex()))
+                                               INVK=struct.pack('<f', invk).hex()))
     return code + b'\xcc' * (len(bytes.fromhex(VERT_PLUS_ORIGINAL)) - len(code))
 
 
@@ -315,7 +317,13 @@ def render_patches(elf, ph, size):
                 writes.append((offset, values['a']))
         else:
             writes.append((offset, values[kind]))
-    if vert_plus:
+    # sotc (#480, #533): SOTC_FG_OVERSCAN=<k> (FSR 3 overscan): the render size given is the
+    # window's times k and the view is opened by k, so the window shows the centre unchanged.
+    overscan = float(os.environ.get('SOTC_FG_OVERSCAN', '1') or 1)
+    if overscan > 1.0 and not is_wide(w, h) and not is_tall(w, h):
+        writes.append((VERT_PLUS_AT - BASE, vert_plus_patch(w, h, overscan)))
+        print(f'Render size: view opened {overscan:g}x for {w}x{h} (overscan)')
+    elif vert_plus:
         writes.append((VERT_PLUS_AT - BASE, vert_plus_patch(w, h)))
         print(f'Render size: Vert+ for {w}x{h}')
     return writes

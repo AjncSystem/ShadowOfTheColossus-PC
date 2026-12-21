@@ -12,6 +12,9 @@
 #include <vector>
 #include <cstring>
 #include <cmath>
+#include <cwchar>
+#include <mutex>
+#include <atomic>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -47,51 +50,235 @@
 extern std::unique_ptr<Vulkan::Presenter> presenter;
 extern std::unique_ptr<AmdGpu::Liverpool> liverpool;
 
+// sotc: the game window (gpu/shim/window.cpp), for the monitor it is on.
+extern std::atomic<void*> g_sotc_game_hwnd;
+
 namespace Libraries::VideoOut {
 
-// sotc (#549, #530): the real display's vblank phase, for the 30 FPS cap. The capped flips are
-// counted on the emulated vblank grid (a timer at BB_VBLANK_HZ), which is not the display's: on a
-// 59.94 Hz screen the grid's 33.333 ms gains 0.034 ms per frame on the display's 33.367, so every
-// ~16 s the release crosses a real vblank and, with a millisecond of jitter, frames are shown for
-// 1 and 3 refreshes in turn: visible stutter with a flat frametime graph, until the phase moves
-// on. SOTC_VSYNC_LOCK=1 turns the lock on (off by default until measured on a 59.94 Hz screen:
-// on a 60.001 Hz one the drift never showed in 4 min). Windows only (DWM timing); elsewhere it never holds.
-struct RealVblank {
+// sotc (#549, #530): flips paced on the real display's refresh. The capped flips (30 FPS, and the
+// launcher's 60 FPS limit) were counted on the emulated vblank grid, a timer at BB_VBLANK_HZ
+// that knows nothing of the screen: on a 59.94 Hz one its 33.333 ms gain 0.034 ms per frame on
+// the display's 33.367, so every ~16 s the release crossed a real vblank and, with a millisecond
+// of jitter, frames were shown for 1 and 3 refreshes in turn (stutter with a flat frametime
+// graph), and on 70.07 or 75.03 Hz the 2/3 pattern drifted as well.
+// Here a watcher thread reads the exact refresh of the monitor the game window is on
+// (QueryDisplayConfig: numerator / denominator, 60000/1001 = 59.94) every second, and the
+// vblank phase from DWM when its clock is that monitor's. Each flip is aimed at a real vblank,
+// refresh / fps refreshes after the previous one (a rate within 2% of a whole number is taken as
+// that number; otherwise whole steps that alternate steadily, 2 and 3 for 30 FPS at 75 Hz), and
+// released from SOTC_DISPLAY_PHASE_MS (default 0.5) after the vblank before it, so it never sits
+// on a refresh boundary. A late frame goes out at once and the count goes on from there.
+// SOTC_DISPLAY_PACING=0: the emulated grid as before. Windows only; elsewhere nothing changes.
+namespace DisplayPacing {
+
+struct Display {
     bool ok = false;
-    double phase_ms = 0.0;  // time since the last real vblank
-    double period_ms = 0.0; // the display's refresh period
-    long long refresh = 0; // index of the real vblank before now, from a fixed anchor
+    double hz = 0.0;
+    double period_ms = 0.0;
 };
-static RealVblank QueryRealVblank() {
+static std::atomic<u64> g_period_ps{0};    // the window's monitor, picoseconds; 0 = unknown
+static std::atomic<double> g_anchor_ms{-1.0}; // a real vblank (steady clock, ms); < 0 = no phase
+
+static double NowMs() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+static bool Enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("SOTC_DISPLAY_PACING");
+        return !v || v[0] != '0';
+    }();
+    return on;
+}
+
 #ifdef _WIN32
+// The refresh of the monitor holding the game window, exactly, and its name.
+static bool QueryMonitor(HWND hwnd, double& hz, std::wstring& name) {
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) {
+        return false;
+    }
+    UINT32 num_paths = 0, num_modes = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &num_paths, &num_modes) != ERROR_SUCCESS) {
+        return false;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(num_paths);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(num_modes);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &num_paths, paths.data(), &num_modes,
+                           modes.data(), nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    for (UINT32 i = 0; i < num_paths; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = sizeof(source);
+        source.header.adapterId = paths[i].sourceInfo.adapterId;
+        source.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS ||
+            std::wcscmp(source.viewGdiDeviceName, info.szDevice) != 0) {
+            continue;
+        }
+        const auto rate = paths[i].targetInfo.refreshRate;
+        if (rate.Numerator == 0 || rate.Denominator == 0) {
+            return false;
+        }
+        hz = double(rate.Numerator) / double(rate.Denominator);
+        DISPLAYCONFIG_TARGET_DEVICE_NAME target{};
+        target.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        target.header.size = sizeof(target);
+        target.header.adapterId = paths[i].targetInfo.adapterId;
+        target.header.id = paths[i].targetInfo.id;
+        name = DisplayConfigGetDeviceInfo(&target.header) == ERROR_SUCCESS &&
+                       target.monitorFriendlyDeviceName[0]
+                   ? target.monitorFriendlyDeviceName
+                   : info.szDevice;
+        return hz >= 20.0 && hz <= 500.0;
+    }
+    return false;
+}
+
+// A real vblank from DWM, when DWM's clock runs at the monitor's rate (within 0.5%).
+static double QueryAnchorMs(double period_ms) {
     DWM_TIMING_INFO info{};
     info.cbSize = sizeof(info);
     if (FAILED(DwmGetCompositionTimingInfo(nullptr, &info)) || info.qpcRefreshPeriod == 0 ||
         info.qpcVBlank == 0) {
-        return {};
+        return -1.0;
     }
     LARGE_INTEGER now{}, freq{};
     QueryPerformanceCounter(&now);
     QueryPerformanceFrequency(&freq);
-    const double period = double(info.qpcRefreshPeriod);
-    double phase = std::fmod(double(now.QuadPart) - double(info.qpcVBlank), period);
-    if (phase < 0.0) {
-        phase += period;
-    }
     const double to_ms = 1000.0 / double(freq.QuadPart);
-    const double period_ms = period * to_ms;
-    if (period_ms < 3.0 || period_ms > 50.0) {
-        return {};
+    const double dwm_period = double(info.qpcRefreshPeriod) * to_ms;
+    if (std::abs(dwm_period - period_ms) > period_ms * 0.005) {
+        return -1.0;
     }
-    // sotc: DWM's cRefresh counts the frames it composed (one per present of ours, measured),
-    // not the display's refreshes; the vblank grid itself (qpcVBlank, period) is right.
-    static const double anchor = double(info.qpcVBlank);
-    const double index = std::floor((double(now.QuadPart) - anchor) / period);
-    return {true, phase * to_ms, period_ms, static_cast<long long>(index)};
-#else
-    return {};
+    const double ago = (double(now.QuadPart) - double(info.qpcVBlank)) * to_ms;
+    return NowMs() - ago;
+}
+#endif
+
+// Every second: the window's monitor and its refresh; a line in the log when they change.
+static void StartWatcher() {
+#ifdef _WIN32
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::thread([] {
+            Common::SetCurrentThreadName("sotc:DisplayWatch");
+            double last_hz = 0.0;
+            std::wstring last_name;
+            for (;;) {
+                HWND hwnd = static_cast<HWND>(::g_sotc_game_hwnd.load(std::memory_order_relaxed));
+                double hz = 0.0;
+                std::wstring name;
+                if (hwnd && QueryMonitor(hwnd, hz, name)) {
+                    const double period_ms = 1000.0 / hz;
+                    g_period_ps.store(u64(period_ms * 1e9), std::memory_order_relaxed);
+                    g_anchor_ms.store(QueryAnchorMs(period_ms), std::memory_order_relaxed);
+                    if (std::abs(hz - last_hz) > 0.001 || name != last_name) {
+                        last_hz = hz;
+                        last_name = name;
+                        const double r30 = hz / 30.0;
+                        const bool even30 = std::abs(r30 - std::round(r30)) <= 0.02 * r30;
+                        char utf8[128]{};
+                        WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, utf8, sizeof(utf8) - 1,
+                                            nullptr, nullptr);
+                        if (even30) {
+                            std::fprintf(stderr,
+                                         "SOTC DISPLAY: monitor %s, %.3f Hz, pacing 30 FPS = %.0f "
+                                         "refreshes%s\n",
+                                         utf8, hz, std::round(r30),
+                                         Enabled() ? "" : " (SOTC_DISPLAY_PACING=0: not used)");
+                        } else {
+                            std::fprintf(stderr,
+                                         "SOTC DISPLAY: monitor %s, %.3f Hz, pacing 30 FPS = %.2f "
+                                         "refreshes (not whole: frames alternate without drift; a 60 or 120 Hz "
+                                         "screen is smooth)%s\n",
+                                         utf8, hz, r30,
+                                         Enabled() ? "" : " (SOTC_DISPLAY_PACING=0: not used)");
+                        }
+                    }
+                } else {
+                    g_period_ps.store(0, std::memory_order_relaxed);
+                }
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+        }).detach();
+    });
 #endif
 }
+
+// One paced frame rate (30 or 60): aims each flip at a real vblank.
+class Pacer {
+public:
+    // True when a frame that is ready may go out now. Unknown display: true (caller's rule).
+    bool Due(double fps, bool& known) {
+        known = false;
+        const u64 ps = g_period_ps.load(std::memory_order_relaxed);
+        if (!Enabled() || ps == 0) {
+            synced = false;
+            return true;
+        }
+        known = true;
+        const double period = double(ps) / 1e9;
+        double anchor = g_anchor_ms.load(std::memory_order_relaxed);
+        const double now = NowMs();
+        if (anchor < 0.0) {
+            // No phase from DWM: a grid of our own at the exact rate (no drift; the phase is
+            // whatever the first flip had).
+            if (own_anchor < 0.0) {
+                own_anchor = now - period * 0.5;
+            }
+            anchor = own_anchor;
+        }
+        const double since = now - anchor;
+        const long long index = static_cast<long long>(std::floor(since / period));
+        const double phase = since - double(index) * period;
+        if (fps != last_fps) {
+            last_fps = fps;
+            synced = false;
+        }
+        current = index;
+        if (!synced) {
+            return true; // the first frame goes out at once and starts the count
+        }
+        static const double phase_from = [] {
+            const char* v = std::getenv("SOTC_DISPLAY_PHASE_MS");
+            return v ? std::clamp(std::strtod(v, nullptr), 0.0, 8.0) : 0.5;
+        }();
+        return index > target - 1 || (index == target - 1 && phase >= phase_from);
+    }
+    // After the flip went out (only when Due said known).
+    void Flipped(double fps) {
+        const u64 ps = g_period_ps.load(std::memory_order_relaxed);
+        if (ps == 0) {
+            return;
+        }
+        const double hz = 1e12 / double(ps);
+        double cadence = hz / fps;
+        if (std::abs(cadence - std::round(cadence)) <= 0.02 * cadence) {
+            cadence = std::round(cadence);
+        }
+        cadence = std::max(cadence, 1.0);
+        const long long shown = synced ? std::max(target, current + 1) : current + 1;
+        acc += cadence;
+        const long long step = static_cast<long long>(std::floor(acc + 1e-9));
+        acc -= double(step);
+        target = shown + std::max<long long>(step, 1);
+        synced = true;
+    }
+
+private:
+    bool synced = false;
+    long long target = 0, current = 0;
+    double acc = 0.0, last_fps = 0.0, own_anchor = -1.0;
+};
+
+} // namespace DisplayPacing
 
 // sotc: printf into the SOTC_FPS report, which is written to stderr in one go.
 [[gnu::format(printf, 2, 3)]] static void ReportPrintf(std::string& out, const char* format, ...) {
@@ -1528,89 +1715,6 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
     });
 }
 
-// sotc (#549, #530): a due capped flip goes out only in the first half of the real refresh.
-// Returns true to hold it this tick. Kept out of PresentThread (LLVM 23's ThinLTO crashed on
-// the debug info of the inlined version).
-[[gnu::noinline]] static bool VsyncLockHold() {
-    // sotc (#549, #530): a due capped flip goes out only in the first half of the real
-    // refresh (from SOTC_VSYNC_PHASE_MS after a vblank, default 0.5), so it never sits on
-    // a vblank boundary; held at most one refresh (DWM may report nothing useful).
-    static const bool vsync_lock = [] {
-        const char* v = std::getenv("SOTC_VSYNC_LOCK");
-        return v && v[0] == '1';
-    }();
-    static const double phase_from = [] {
-        const char* v = std::getenv("SOTC_VSYNC_PHASE_MS");
-        return v ? std::clamp(std::strtod(v, nullptr), 0.0, 8.0) : 0.5;
-    }();
-    static std::optional<std::chrono::steady_clock::time_point> due_since;
-    static u64 held = 0, late = 0, flips = 0;
-    static double held_ms = 0.0;
-    static auto stats_since = std::chrono::steady_clock::now();
-    bool hold = false;
-    // sotc: refreshes between two released capped flips (1, 2, 3+), measured with the lock on
-    // or off: 2 every time is a steady 30 on 60 Hz; 1 and 3 are the stutter of #549.
-    static long long last_refresh = 0;
-    static bool have_last = false;
-    static u64 gaps[4] = {};
-    {
-        const auto now = std::chrono::steady_clock::now();
-        if (!due_since) {
-            due_since = now;
-        }
-        const RealVblank real = QueryRealVblank();
-        static bool logged = false;
-        if (real.ok && !logged) {
-            logged = true;
-            std::fprintf(stderr,
-                         "SOTC VSYNC LOCK: display %.3f Hz (DWM); capped flips go out "
-                         "%.1f-%.1f ms after a vblank (SOTC_VSYNC_LOCK)\n",
-                         1000.0 / real.period_ms, phase_from, real.period_ms * 0.5);
-        }
-        const double waited =
-            std::chrono::duration<double, std::milli>(now - *due_since).count();
-        if (vsync_lock && real.ok && waited < real.period_ms &&
-            (real.phase_ms < phase_from || real.phase_ms >= real.period_ms * 0.5)) {
-            hold = true;
-        } else {
-            ++flips;
-            if (waited > 0.0) {
-                ++held;
-                held_ms += waited;
-            }
-            late += real.ok && waited >= real.period_ms;
-            due_since.reset();
-            if (real.ok && have_last) {
-                const long long gap = real.refresh - last_refresh;
-                ++gaps[std::clamp<long long>(gap, 0, 3)];
-            }
-            have_last = real.ok;
-            last_refresh = real.refresh;
-        }
-        if (now - stats_since >= std::chrono::seconds(30)) {
-            std::fprintf(stderr,
-                         "SOTC VSYNC LOCK 30 s: %llu flips, %llu held (avg %.1f ms), %llu "
-                         "released after a full refresh\n",
-                         static_cast<unsigned long long>(flips),
-                         static_cast<unsigned long long>(held),
-                         held ? held_ms / double(held) : 0.0,
-                         static_cast<unsigned long long>(late));
-            std::fprintf(stderr,
-                         "SOTC VSYNC GAPS 30 s (lock %s): refreshes between flips 0:%llu 1:%llu "
-                         "2:%llu 3+:%llu\n",
-                         vsync_lock ? "on" : "off", static_cast<unsigned long long>(gaps[0]),
-                         static_cast<unsigned long long>(gaps[1]),
-                         static_cast<unsigned long long>(gaps[2]),
-                         static_cast<unsigned long long>(gaps[3]));
-            gaps[0] = gaps[1] = gaps[2] = gaps[3] = 0;
-            flips = held = late = 0;
-            held_ms = 0.0;
-            stats_since = now;
-        }
-    }
-    return hold;
-}
-
 void VideoOutDriver::PresentThread(std::stop_token token) {
     const std::chrono::nanoseconds vblank_period(1000000000 /
                                                  EmulatorSettings.GetVblankFrequency());
@@ -1696,8 +1800,12 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         return requests.front().arrival;
     };
 
+    // sotc (#549, #530): capped flips aimed at the real display's vblanks (DisplayPacing).
+    DisplayPacing::StartWatcher();
+    DisplayPacing::Pacer display_pacer;
     while (!token.stop_requested()) {
         timer.Start();
+        double paced_fps = 0.0; // set when this tick's flip is paced on the real display
 
         if (DebugState.IsGuestThreadsPaused()) {
             if (subtick == 0) {
@@ -1736,7 +1844,16 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 limit_vblanks = vblanks_for(dyn / 100); // the vblank grid's rounding; paced: exact
             }
             const bool paced = SotcFpsCap::flip_pacer.load(std::memory_order_relaxed);
-            if (limit_vblanks != 0 && !paced) {
+            // sotc (#549): the 60 FPS limit itself (not the dynamic step) on the real display.
+            const bool limit_is_60 =
+                (live_limit >= 0 ? live_limit == 60 : start_limit_vblanks == vblanks_for(60)) &&
+                SotcFpsCap::dynamic_limit.load(std::memory_order_relaxed) == 0;
+            bool known60 = false;
+            const bool due60 = limit_is_60 && display_pacer.Due(60.0, known60);
+            if (known60) {
+                take_request = due60 && peek_arrival().has_value();
+                paced_fps = 60.0;
+            } else if (limit_vblanks != 0 && !paced) {
                 take_request = vblank_status.count - last_flip_vblank >= limit_vblanks;
             } else if (limit_vblanks != 0) {
                 const auto now = std::chrono::steady_clock::now();
@@ -1765,11 +1882,16 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 take_request = false;
             }
         } else {
-            const u64 interval = u64(flip_rate + 1) * vblanks_per_60hz;
-            take_request = vblank_status.count - last_flip_vblank >= interval;
-            // sotc (#549, #530): held to the real refresh (VsyncLockHold).
-            if (take_request && peek_arrival()) {
-                take_request = !VsyncLockHold();
+            // sotc (#549, #530): on the real display when it is known (DisplayPacing).
+            const double fps = 60.0 / double(flip_rate + 1);
+            bool known = false;
+            const bool due = display_pacer.Due(fps, known);
+            if (known) {
+                take_request = due && peek_arrival().has_value();
+                paced_fps = fps;
+            } else {
+                const u64 interval = u64(flip_rate + 1) * vblanks_per_60hz;
+                take_request = vblank_status.count - last_flip_vblank >= interval;
             }
         }
         const auto request = take_request ? receive_request() : Request{};
@@ -1786,6 +1908,9 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         } else {
             last_flip_count = vblank_status.count;
             Flip(request);
+            if (paced_fps > 0.0) {
+                display_pacer.Flipped(paced_fps);
+            }
             last_flip_vblank = vblank_status.count;
             last_flip_time = std::chrono::steady_clock::now();
             // sotc: track the game's production rate from the submit intervals (clamped so a

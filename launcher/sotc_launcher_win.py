@@ -955,6 +955,48 @@ def screen_refresh_hz():
     return 60
 
 
+def monitor_refresh_hz(device=None):
+    """sotc (#549): the refresh of a monitor (its device name, None = primary) as a real number:
+    Windows reports 59.94 Hz as 59, so a whole rate one below a multiple of 6 is taken as the
+    1000/1001 rate (59 -> 59.94, 119 -> 119.88). The game logs the exact value (SOTC DISPLAY).
+    None off Windows or when unknown."""
+    if not IS_WINDOWS:
+        return None
+    class DEVMODEW(ctypes.Structure):
+        _fields_ = [('name', ctypes.c_wchar * 32), ('spec', ctypes.c_ushort), ('driver', ctypes.c_ushort),
+                    ('size', ctypes.c_ushort), ('extra', ctypes.c_ushort), ('fields', ctypes.c_ulong),
+                    ('pos', ctypes.c_byte * 16), ('color', ctypes.c_short * 5), ('form', ctypes.c_wchar * 32),
+                    ('logpixels', ctypes.c_ushort), ('bpp', ctypes.c_ulong), ('width', ctypes.c_ulong),
+                    ('height', ctypes.c_ulong), ('flags', ctypes.c_ulong), ('hz', ctypes.c_ulong)]
+    try:
+        mode = DEVMODEW()
+        mode.size = ctypes.sizeof(DEVMODEW)
+        if not ctypes.windll.user32.EnumDisplaySettingsW(device, -1, ctypes.byref(mode)) or mode.hz <= 1:
+            return None
+    except (AttributeError, OSError):
+        return None
+    hz = int(mode.hz)
+    return (hz + 1) * 1000 / 1001 if (hz + 1) % 6 == 0 and hz >= 23 else float(hz)
+
+
+def refresh_note(hz):
+    """sotc (#549): the launcher's line on the game monitor's refresh and the 30 / 60 FPS pacing."""
+    if not hz:
+        return ''
+    shown = '{:.2f}'.format(hz).rstrip('0').rstrip('.').replace('.', _(',', '.'))
+    per30 = hz / 30
+    if abs(per30 - round(per30)) <= 0.02 * per30:
+        return _('Monitor: {} Hz — 30 FPS = {} atualizações por quadro ✓',
+                 'Monitor: {} Hz — 30 FPS = {} refreshes per frame ✓').format(shown, round(per30))
+    per60 = hz / 60
+    if abs(per60 - round(per60)) <= 0.02 * per60:  # never here (60 divides it, so 30 does too)
+        return ''
+    return _('Monitor: {} Hz — 30 e 60 FPS não dividem exato (os quadros alternam, sem deriva). Para ficar '
+             '100% liso, use a tela a 60 ou 120 Hz.',
+             'Monitor: {} Hz — 30 and 60 FPS do not divide it (frames alternate, without drift). To be 100% '
+             'smooth, set the screen to 60 or 120 Hz.').format(shown)
+
+
 def dynamic_fps_step(hz):
     """sotc: the dynamic FPS step (SOTC_FPS_DYNAMIC): the refresh rate divided by the smallest whole
     number that brings it to 50 or less, so every frame lasts the same number of refreshes (48 at
@@ -1864,6 +1906,15 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                      'Full ({}): video memory use as chosen.').format(card)
         self.vram_profile_hint.configure(text=text)
 
+    def show_refresh_hint(self):
+        """sotc (#549): the refresh of the monitor the game opens on (read again each time)."""
+        if not hasattr(self, 'refresh_hint'):
+            return
+        chosen = self.app.get('game_monitor') or None
+        if chosen and not any(m[0] == chosen for m in monitors()):
+            chosen = None
+        self.refresh_hint.configure(text=refresh_note(monitor_refresh_hz(chosen)))
+
     def show_play_mode_hint(self):
         self.play_mode_hint.configure(text=_(*PLAY_MODE_HINTS.get(self.var('play_mode').get(), ('', ''))))
 
@@ -2015,6 +2066,12 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                    'screens. Above 60 the physics of some colossi break (the 5th flies into the sky): use 60 or frame '
                    'generation. In game, F7 turns the 30 FPS '
                    'cap on and off at any time.'))
+        if IS_WINDOWS:
+            # sotc (#549): the game monitor's refresh and how 30 FPS fits it.
+            self.refresh_hint = ttk.Label(f, text='', style='Muted.TLabel', wraplength=self.px(520),
+                                          justify='left')
+            self.refresh_hint.grid(row=self.next_row(f), column=0, columnspan=2, sticky='w', pady=(0, 2))
+            self.show_refresh_hint()
         self.row(f, _('Geração de quadros', 'Frame generation'), self.choice(f, 'framegen', FRAMEGEN),
                  _('Uma imagem gerada entre duas do jogo: com 30 FPS (limite ligado) a tela mostra 60. DLSS-G: '
                    'NVIDIA RTX 40/50. FSR 3: qualquer placa (RTX 20/30, AMD, Intel). Automática: DLSS-G se a '
@@ -3668,6 +3725,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         if self.process or self.updating:
             return
         self.collect()
+        self.show_refresh_hint()
         if not game_info(self.app['game_dir']):
             self.messagebox.showerror('Shadow of the Colossus', _('Escolha a pasta do jogo com eboot.bin (CUSA08809 ou CUSA08034).',
                                                                   'Choose the game folder with eboot.bin (CUSA08809 or CUSA08034).'))

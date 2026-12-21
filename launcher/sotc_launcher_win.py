@@ -216,7 +216,7 @@ def windows_language():
 # Settings, passed to sotc.py as environment variables.
 
 APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), 'sys_modules': '', 'sound_firmware': False, 'audio_channels': 'auto', 'audio_lfe': True, 'audio_device': '',
-                'user_dir': '', 'af16': True, 'textures': 'high', 'hdr': False, 'window_icon_file': '', 'fps60': False, 'fps_mode': '30', 'fps_dynamic': True, 'button_icons': 'ps', 'fullscreen': False,
+                'user_dir': '', 'af16': True, 'textures': 'high', 'hdr': False, 'window_icon_file': '', 'fps60': False, 'fps_mode': '30', 'fps_dynamic': False, 'button_icons': 'ps', 'fullscreen': False,
                 'present_mode': 'Mailbox', 'language': '', 'player_name': '', 'show_fps': False,
                 'readbacks': '', 'extra_env': '', 'debug_menu': False, 'debug_watch': False, 'rb_hot': True, 'skip_logos': True, 'skip_film': False, 'close_on_play': False, 'gamepad': '', 'rumble': True,
                 'output_res': '1920x1080', 'upscaler': 'fsr1', 'sharpness': '250', 'enhance': '0', 'mouse': True,
@@ -231,6 +231,9 @@ APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), '
 # older launcher get them once when this one first loads them (load_settings). Every release that
 # changes a default for the better adds its entry here.
 DEFAULT_UPGRADES = [
+    # The frame rate is exactly what the FPS setting says (30, 60, unlimited), F7 too: dynamic FPS
+    # (60 lowered to 48 at 144 Hz) off for everyone; it stays an option.
+    ('0.81', {'fps_dynamic': False}),
     # Frame generation without the interface on for everyone once more (the HUD shook, #533).
     ('0.80', {'fg_hudless': True}),
     # HUD and letters stop shaking with frame generation; no shadow trail in dark areas (motion

@@ -32,6 +32,14 @@ class FpsModeTests(unittest.TestCase):
         env = launcher.game_environment({**launcher.APP_DEFAULTS, 'fg_display_rate': True})
         self.assertEqual(env['SOTC_FG_DISPLAY_RATE'], '1')
 
+    def test_fps_is_what_the_setting_says(self):
+        """By default nothing changes the chosen rate: no dynamic step in the 60 FPS mode."""
+        self.assertFalse(launcher.APP_DEFAULTS['fps_dynamic'])
+        for fps_mode in ('30', '60', 'unlimited'):
+            env = self.env(fps_mode)
+            self.assertNotIn('SOTC_FPS_DYNAMIC', env, fps_mode)
+            self.assertEqual(env['SOTC_FG_DISPLAY_RATE'], '0', fps_mode)
+
 
 if __name__ == '__main__':
     unittest.main()

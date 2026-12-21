@@ -1373,7 +1373,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             // sotc (#480, #533): Overscan: a third screenshot of this same frame, as the window
             // shows it (the centre with the UI over it): checking the framing against the whole
             // HUD-less frame above without a second run (test only, SOTC_SHOT_HUDLESS).
-            if (frame->overscan_ui && !frame->overscan_hdr &&
+            if (frame->overscan_ui &&
                 OverscanCompose::Compose(instance, cmdbuf, hudless.image, vk::ImageLayout::eGeneral,
                                          static_cast<s32>(frame->width),
                                          static_cast<s32>(frame->height), frame->overscan_ui,

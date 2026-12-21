@@ -45,6 +45,8 @@ struct Frame {
     /// sotc: Overscan (sotc_overscan.h): the UI layer at the window's size, or null.
     vk::Image overscan_ui{};
     u32 overscan_ui_width{}, overscan_ui_height{};
+    bool overscan_hdr{}; ///< the frame is the game's HDR10 (fg_overscan.comp hdr)
+    float overscan_white{}, overscan_curve{1.0f};
     /// sotc: when the game last read the controller before this frame (SotcLatency), 0: unknown.
     u64 input_ns{};
 

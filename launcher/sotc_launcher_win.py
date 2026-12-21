@@ -1356,8 +1356,8 @@ def fg_overscan_off_reason(s, framegen, upscaler, output, neo):
         return _('a geração de quadros escolhida não é FSR 3', 'the frame generation chosen is not FSR 3')
     if neo:
         return _('o modo PS4 Pro está ligado', 'PS4 Pro mode is on')
-    if s.get('hdr') or s.get('hdr_sdr'):
-        return _('o HDR está ligado', 'HDR is on')
+    if s.get('hdr_sdr') and not s.get('hdr'):
+        return _('o HDR a partir do SDR está ligado', 'SDR to HDR is on')
     if upscaler not in ('fsr1', 'dlss', 'fsr4'):
         return _('o upscaler escolhido não é FSR 1, DLSS ou FSR 4', 'the upscaler is not FSR 1, DLSS or FSR 4')
     try:
@@ -1959,6 +1959,9 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.row(quick, _('Upscaler', 'Upscaler'), self.choice(quick, 'upscaler', UPSCALERS, 24))
         self.row(quick, _('Nitidez (RCAS)', 'Sharpening (RCAS)'), self.choice(quick, 'sharpness', SHARPNESS, 24))
         self.row(quick, _('Geração de quadros', 'Frame generation'), self.choice(quick, 'framegen', FRAMEGEN, 24))
+        self.add_fg_overscan_hint(quick)
+        for key in ('fg_overscan', 'framegen', 'upscaler', 'neo', 'output_res', 'hdr', 'hdr_sdr'):
+            self.var(key).trace_add('write', lambda *_a: self.show_fg_overscan_hint())
         self.row(quick, _('FPS', 'FPS'), self.choice(quick, 'fps_mode', FPS_MODES, 24))
         self.check(quick, 'fps_dynamic', _('FPS dinâmico (no modo 60)', 'Dynamic FPS (60 FPS mode)'),
                    _('Quando o jogo não segura 60, trava num degrau estável que combina com a tela (48 em 144 Hz, '
@@ -2001,9 +2004,17 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             self.var('upscaler').get(), self.var('neo').get(), self.var('output_res').get(),
             self.var('dlss_mode').get()))
 
+    def add_fg_overscan_hint(self, f):
+        """A warning line (quick and Graphics tabs) shown only when the FSR 3 edges setting is
+        ticked but not used: players missed the muted note (it looked like a fixed frame)."""
+        label = self.ttk.Label(f, text='', style='Warning.TLabel', wraplength=self.px(420), justify='left')
+        label.grid(row=self.next_row(f), column=0, columnspan=2, sticky='we', pady=(2, 4))
+        label.grid_remove()
+        self.fg_overscan_hints = getattr(self, 'fg_overscan_hints', []) + [label]
+
     def show_fg_overscan_hint(self):
         """Says when "FSR 3 edges without shaking" is ticked but these settings do not use it."""
-        if not hasattr(self, 'fg_overscan_hint'):
+        if not getattr(self, 'fg_overscan_hints', None):
             return
         why = ''
         framegen = self.var('framegen').get()
@@ -2012,9 +2023,14 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             output = self.var('output_res').get()
             why = fg_overscan_off_reason(values, framegen, self.var('upscaler').get(), output,
                                          bool(self.var('neo').get()) and not is_wide(output))
-        self.fg_overscan_hint.configure(text=_(f'⚠ Bordas do FSR 3 sem tremor: não vale agora, porque {why}.',
-                                               f'⚠ FSR 3 edges without shaking: not used now, because {why}.')
-                                        if why else '')
+        text = _(f'⚠ Bordas do FSR 3 sem tremor DESLIGADAS: {why}. As bordas vão tremer ao mover a câmera.',
+                 f'⚠ FSR 3 edges without shaking OFF: {why}. The edges will shake when the camera moves.')
+        for label in self.fg_overscan_hints:
+            label.configure(text=text if why else '')
+            if why:
+                label.grid()
+            else:
+                label.grid_remove()
 
     def show_vram_profile_hint(self):
         """What the video memory profile does with the card found."""
@@ -2245,14 +2261,12 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                    _('Com o FSR 3 escolhido aqui, o jogo desenha um pouco além da tela e mostra só o centro, '
                      'sem zoom e com a interface no tamanho normal: as bordas não se soltam ao girar a câmera '
                      'rápido. Custa ~28% a mais de pixels. Vale com FSR 1, DLSS ou FSR 4, e também desligado e no DLSS-G pelo F8 (a mesma imagem nos três); não liga se o FSR 3 for ligado só pelo F8, '
-                     'nem com modo PS4 Pro, HDR ou telas que não sejam 16:9.',
+                     'nem com modo PS4 Pro, HDR a partir do SDR ou telas que não sejam 16:9.',
                      'With FSR 3 chosen here, the game draws a little beyond the screen and shows only the '
                      'centre, with no zoom and the interface at its normal size: the edges no longer break up '
                      'when the camera turns fast. Costs ~28% more pixels. Works with FSR 1, DLSS or FSR 4, and also with F8 off and DLSS-G (the same image in all three); not when FSR 3 is turned on only with F8 '
-                     'while playing, nor with PS4 Pro mode, HDR or screens other than 16:9.'))
-        self.fg_overscan_hint = self.ttk.Label(f, text='', style='Muted.TLabel', wraplength=self.px(420),
-                                               justify='left')
-        self.fg_overscan_hint.grid(row=self.next_row(f), column=0, columnspan=2, sticky='w', pady=(0, 2))
+                     'while playing, nor with PS4 Pro mode, SDR to HDR or screens other than 16:9.'))
+        self.add_fg_overscan_hint(f)
         for key in ('fg_overscan', 'framegen', 'upscaler', 'neo', 'output_res', 'hdr', 'hdr_sdr'):
             self.var(key).trace_add('write', lambda *_a: self.show_fg_overscan_hint())
         self.show_fg_overscan_hint()

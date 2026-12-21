@@ -42,6 +42,9 @@ struct Frame {
     u8 id{};
     /// sotc: this frame without the HUD (Rasterizer::TakeHudless) for frame generation, or null.
     Frame* hudless{};
+    /// sotc: Overscan (sotc_overscan.h): the UI layer at the window's size, or null.
+    vk::Image overscan_ui{};
+    u32 overscan_ui_width{}, overscan_ui_height{};
     /// sotc: when the game last read the controller before this frame (SotcLatency), 0: unknown.
     u64 input_ns{};
 

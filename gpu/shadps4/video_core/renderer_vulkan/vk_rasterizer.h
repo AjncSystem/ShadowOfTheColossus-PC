@@ -178,6 +178,9 @@ public:
     /// out image at `address`, viewed as `format` (layout ShaderReadOnlyOptimal), when it was
     /// drawn since the last call; else a null view.
     vk::ImageView TakeHudless(VAddr address, vk::Format format);
+    /// sotc: Overscan: the UI layer of this video out image at the window's size (RGBA8 UNORM,
+    /// general layout, alpha = coverage), once per composite; null when none.
+    vk::Image TakeOverscanUi(VAddr address, u32& width, u32& height);
 
 private:
     void PrepareRenderState(const GraphicsPipeline* pipeline);
@@ -611,6 +614,12 @@ private:
     void EndUiShadow();
     void NoteUiShadow(); ///< at the composite: hands the shadow over, starts the next frame's
     HudlessImage ui_shadow; ///< R8G8B8A8: rt_view sRGB, read_view UNORM
+    /// sotc: Overscan (sotc_overscan.h): the UI layers' addresses and size, and the UI shadow
+    /// kept per video out address at the composite (KeepOverscanUi).
+    void KeepOverscanUi();
+    VAddr overscan_ui_addr[2]{};
+    u32 overscan_ui_width{}, overscan_ui_height{};
+    std::unordered_map<VAddr, HudlessImage> overscan_ui_images;
     u32 ui_shadow_draws{};  ///< since the last composite
     bool ui_shadow_broken{}; ///< a draw into the UI layer was not redrawn since then
     bool ui_shadow_hit{};    ///< this draw renders into the UI layer

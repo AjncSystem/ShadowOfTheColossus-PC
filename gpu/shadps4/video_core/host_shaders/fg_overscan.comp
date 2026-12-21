@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// sotc (#480, #533): FSR 3 overscan (sotc_overscan.h). The centre of the frame, already copied
+// into `frame` at the window's size, gets the game's UI layer drawn again at that size over it, as
+// the game's final composite does: premultiplied, in linear light (scene * (1 - a) + ui).
+
+#version 450 core
+
+layout (local_size_x = 8, local_size_y = 8) in;
+
+layout (binding = 0, set = 0, rgba8) uniform image2D frame;
+layout (binding = 1, set = 0, rgba8) uniform readonly image2D ui_layer; // sRGB bytes
+
+layout (push_constant) uniform Params {
+    uvec2 size;
+} pc;
+
+vec3 toLinear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+
+vec3 toSrgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (at.x >= int(pc.size.x) || at.y >= int(pc.size.y)) {
+        return;
+    }
+    const vec4 ui = imageLoad(ui_layer, at);
+    if (ui.a == 0.0 && all(equal(ui.rgb, vec3(0.0)))) {
+        return;
+    }
+    const vec3 scene = toLinear(imageLoad(frame, at).rgb);
+    imageStore(frame, at, vec4(toSrgb(scene * (1.0 - ui.a) + toLinear(ui.rgb)), 1.0));
+}

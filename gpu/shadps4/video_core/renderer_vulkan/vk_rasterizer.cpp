@@ -56,6 +56,7 @@
 #include <vk_mem_alloc.h>
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "video_core/renderer_vulkan/sotc_overscan.h"
 
 namespace Vulkan {
 
@@ -2314,6 +2315,9 @@ void Rasterizer::DestroyHudless(HudlessImage& hudless) {
 }
 
 bool Rasterizer::BeginHudless(const GraphicsPipeline* pipeline, const RenderState& state) {
+    if (Overscan::Active()) {
+        KeepOverscanUi(); // the UI layer at the window's size, by video out address
+    }
     // ponytail: one image per video out address, never resized: a video out of another size or
     // format (a resolution change) gets no HUD-less image; recreate it after a Finish if needed.
     auto& target = hudless_images[hudless_vo];
@@ -2401,6 +2405,116 @@ bool Rasterizer::BeginHudless(const GraphicsPipeline* pipeline, const RenderStat
                      static_cast<unsigned long long>(hudless_vo), target.width, target.height);
     }
     return true;
+}
+
+// sotc: Overscan: at the final composite, the UI shadow of this frame is copied into an image of
+// this video out address (the game's double buffering keeps it until the presenter used it); no
+// UI draw this frame clears it, a draw that could not be redrawn leaves it stale (not fresh).
+void Rasterizer::KeepOverscanUi() {
+    const u32 draws = std::exchange(ui_shadow_draws, 0);
+    const bool broken = std::exchange(ui_shadow_broken, false);
+    auto& target = overscan_ui_images[hudless_vo];
+    const u32 w = Overscan::Inner(hudless_vo_width), h = Overscan::Inner(hudless_vo_height);
+    if (broken || (draws && (ui_shadow.width != w || ui_shadow.height != h))) {
+        target.fresh = false;
+        return;
+    }
+    if (target.image && (target.width != w || target.height != h)) {
+        (void)instance.GetDevice().waitIdle();
+        DestroyHudless(target);
+    }
+    if (!target.image) {
+        if (!CreateHudlessImage(instance, vk::Format::eR8G8B8A8Unorm, w, h,
+                                vk::ImageUsageFlagBits::eTransferDst |
+                                    vk::ImageUsageFlagBits::eSampled |
+                                    vk::ImageUsageFlagBits::eStorage,
+                                target.image, target.rt_view, target.allocation)) {
+            return;
+        }
+        target.width = w;
+        target.height = h;
+        target.read_view = target.rt_view;
+    }
+    scheduler.EndRendering();
+    const auto cmdbuf = scheduler.CommandBuffer();
+    const auto range = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+    std::array<vk::ImageMemoryBarrier2, 2> pre{
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eNone,
+            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .oldLayout = vk::ImageLayout::eUndefined,
+            .newLayout = vk::ImageLayout::eTransferDstOptimal,
+            .image = target.image,
+            .subresourceRange = range,
+        },
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+            .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .image = ui_shadow.image,
+            .subresourceRange = range,
+        },
+    };
+    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+        .imageMemoryBarrierCount = draws ? 2u : 1u, .pImageMemoryBarriers = pre.data()});
+    if (draws) {
+        const vk::ImageCopy copy{
+            .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+            .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+            .extent = {w, h, 1},
+        };
+        cmdbuf.copyImage(ui_shadow.image, vk::ImageLayout::eTransferSrcOptimal, target.image,
+                         vk::ImageLayout::eTransferDstOptimal, copy);
+    } else {
+        cmdbuf.clearColorImage(target.image, vk::ImageLayout::eTransferDstOptimal,
+                               vk::ClearColorValue{std::array<float, 4>{0.f, 0.f, 0.f, 0.f}},
+                               range);
+    }
+    std::array<vk::ImageMemoryBarrier2, 2> post{
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+            .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = target.image,
+            .subresourceRange = range,
+        },
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferRead,
+            .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+            .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .image = ui_shadow.image,
+            .subresourceRange = range,
+        },
+    };
+    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+        .imageMemoryBarrierCount = draws ? 2u : 1u, .pImageMemoryBarriers = post.data()});
+    target.fresh = true;
+    static bool reported = false;
+    if (!std::exchange(reported, true)) {
+        std::fprintf(stderr, "SOTC OVERSCAN: UI layer %ux%u drawn again at %ux%u (%u draws)\n",
+                     overscan_ui_width, overscan_ui_height, w, h, draws);
+    }
+}
+
+vk::Image Rasterizer::TakeOverscanUi(VAddr address, u32& width, u32& height) {
+    const auto it = overscan_ui_images.find(address);
+    if (it == overscan_ui_images.end() || !std::exchange(it->second.fresh, false)) {
+        return {};
+    }
+    width = it->second.width;
+    height = it->second.height;
+    return it->second.image;
 }
 
 vk::ImageView Rasterizer::TakeHudless(VAddr address, vk::Format format) {
@@ -5593,6 +5707,12 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
         if (ui.usage.render_target && ui.info.pixel_format == vk::Format::eR8G8B8A8Srgb &&
             scene.info.pixel_format == vk::Format::eR16G16B16A16Sfloat) {
             hudless_ui_info = static_cast<s32>(first_image_idx + ui_i);
+            // sotc: Overscan: the UI layers (the game alternates two), for BeginUiShadow.
+            if (ui.info.guest_address != overscan_ui_addr[0]) {
+                overscan_ui_addr[1] = std::exchange(overscan_ui_addr[0], ui.info.guest_address);
+            }
+            overscan_ui_width = ui.info.size.width;
+            overscan_ui_height = ui.info.size.height;
         }
     }
 
@@ -6443,9 +6563,20 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             hudless_vo_width = image->info.size.width;
             hudless_vo_height = image->info.size.height;
         }
+        const VAddr rt_address = image->info.guest_address;
+        const bool overscan_ui = // sotc: Overscan: the UI layer at the window's size
+            Overscan::Active() && rt_address &&
+            (rt_address == overscan_ui_addr[0] || rt_address == overscan_ui_addr[1]) &&
+            image->info.size.width == overscan_ui_width &&
+            image->info.size.height == overscan_ui_height;
+        if (overscan_ui) {
+            ui_shadow_width = Overscan::Inner(image->info.size.width);
+            ui_shadow_height = Overscan::Inner(image->info.size.height);
+        }
         if (cb == 0 && mip == 0 && slice == 0 && // sotc: BeginUiShadow
-            Dlssg::UiTarget(image->info.guest_address, image->info.size.width,
-                            image->info.size.height, ui_shadow_width, ui_shadow_height)) {
+            (overscan_ui ||
+             Dlssg::UiTarget(image->info.guest_address, image->info.size.width,
+                             image->info.size.height, ui_shadow_width, ui_shadow_height))) {
             ui_shadow_hit = true;
             ui_shadow_format = image_view.info.format;
             ui_shadow_src_width = image->info.size.width;

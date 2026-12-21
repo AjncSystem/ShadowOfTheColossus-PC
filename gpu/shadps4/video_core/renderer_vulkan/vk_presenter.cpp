@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <unordered_map>
 #include <utility>
 #include "common/debug.h"
 #include "common/elf_info.h"
@@ -18,6 +19,10 @@
 #include "video_core/renderer_vulkan/vk_dlssg.h"
 #include "video_core/renderer_vulkan/vk_framegen.h"
 #include "video_core/renderer_vulkan/vk_fsrfg.h"
+#include "video_core/renderer_vulkan/sotc_overscan.h"
+#include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/host_shaders/fg_overscan_comp.h"
+#include <vk_mem_alloc.h>
 #include "video_core/sotc_crumbs.h"
 #include "video_core/sotc_fps_cap.h"
 #include "video_core/sotc_stats.h"
@@ -168,18 +173,208 @@ static vk::Rect2D FitImage(s32 frame_width, s32 frame_height, s32 swapchain_widt
 // centre 1/k of the frame and the strip around it is real scene, not guessed. Frame generation
 // works on the whole frame; only the centre is shown, the game and the generated frames alike.
 static std::array<vk::Offset3D, 2> OverscanSource(s32 width, s32 height) {
-    static const double k = [] {
-        const char* v = std::getenv("SOTC_FG_OVERSCAN");
-        const double n = v ? std::strtod(v, nullptr) : 1.0;
-        return std::clamp(n, 1.0, 1.5);
-    }();
+    const double k = Overscan::K();
     s32 mx = 0, my = 0;
-    if (k > 1.0 && FrameGen::Current() == FrameGen::Mode::Fsr) {
+    if (Overscan::Active()) {
         mx = static_cast<s32>(std::lround(width * (1.0 - 1.0 / k) / 2.0));
         my = static_cast<s32>(std::lround(height * (1.0 - 1.0 / k) / 2.0));
     }
     return {vk::Offset3D{mx, my, 0}, vk::Offset3D{width - mx, height - my, 1}};
 }
+
+// sotc: Overscan: the centre of `src` (general or transfer-source layout) with the UI layer at the
+// window's size over it (fg_overscan.comp), blitted into `dst` (transfer-destination layout) at
+// `rect`. False when it cannot (the caller blits the centre alone).
+namespace OverscanCompose {
+struct State {
+    vk::UniqueDescriptorSetLayout set_layout;
+    vk::UniquePipelineLayout layout;
+    vk::UniquePipeline pipeline;
+    vk::Image work{};
+    VmaAllocation work_alloc{};
+    vk::ImageView work_view{};
+    u32 work_w{}, work_h{};
+    std::unordered_map<VkImage, vk::ImageView> ui_views;
+    bool failed{};
+};
+static State g;
+
+static bool Init(const Instance& instance) {
+    if (g.pipeline || g.failed) {
+        return !g.failed;
+    }
+    g.failed = true;
+    const vk::Device device = instance.GetDevice();
+    std::array<vk::DescriptorSetLayoutBinding, 2> bindings{};
+    for (u32 i = 0; i < bindings.size(); ++i) {
+        bindings[i] = {.binding = i,
+                       .descriptorType = vk::DescriptorType::eStorageImage,
+                       .descriptorCount = 1,
+                       .stageFlags = vk::ShaderStageFlagBits::eCompute};
+    }
+    auto [r1, set] = device.createDescriptorSetLayoutUnique({
+        .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+        .bindingCount = static_cast<u32>(bindings.size()),
+        .pBindings = bindings.data(),
+    });
+    if (r1 != vk::Result::eSuccess) {
+        return false;
+    }
+    g.set_layout = std::move(set);
+    const vk::DescriptorSetLayout layouts[] = {*g.set_layout};
+    const vk::PushConstantRange push{.stageFlags = vk::ShaderStageFlagBits::eCompute,
+                                     .offset = 0,
+                                     .size = 2 * sizeof(u32)};
+    auto [r2, layout] = device.createPipelineLayoutUnique({.setLayoutCount = 1,
+                                                           .pSetLayouts = layouts,
+                                                           .pushConstantRangeCount = 1,
+                                                           .pPushConstantRanges = &push});
+    if (r2 != vk::Result::eSuccess) {
+        return false;
+    }
+    g.layout = std::move(layout);
+    const vk::ShaderModule shader = CompileSPV(FG_OVERSCAN_COMP, device);
+    auto [r3, pipeline] = device.createComputePipelineUnique(
+        {}, vk::ComputePipelineCreateInfo{
+                .stage{.stage = vk::ShaderStageFlagBits::eCompute, .module = shader, .pName = "main"},
+                .layout = *g.layout});
+    device.destroyShaderModule(shader);
+    if (r3 != vk::Result::eSuccess) {
+        return false;
+    }
+    g.pipeline = std::move(pipeline);
+    g.failed = false;
+    return true;
+}
+
+static vk::ImageView View(const Instance& instance, vk::Image image) {
+    auto& view = g.ui_views[static_cast<VkImage>(image)];
+    if (!view) {
+        auto [r, v] = instance.GetDevice().createImageView(vk::ImageViewCreateInfo{
+            .image = image,
+            .viewType = vk::ImageViewType::e2D,
+            .format = vk::Format::eR8G8B8A8Unorm,
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}});
+        view = r == vk::Result::eSuccess ? v : vk::ImageView{};
+    }
+    return view;
+}
+
+static bool Work(const Instance& instance, u32 w, u32 h) {
+    if (g.work && g.work_w == w && g.work_h == h) {
+        return true;
+    }
+    if (g.work) {
+        (void)instance.GetDevice().waitIdle();
+        instance.GetDevice().destroyImageView(g.work_view);
+        vmaDestroyImage(instance.GetAllocator(), static_cast<VkImage>(g.work), g.work_alloc);
+        g.work = vk::Image{};
+    }
+    const VkImageCreateInfo info = static_cast<VkImageCreateInfo>(vk::ImageCreateInfo{
+        .imageType = vk::ImageType::e2D,
+        .format = vk::Format::eR8G8B8A8Unorm,
+        .extent = {w, h, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = vk::SampleCountFlagBits::e1,
+        .tiling = vk::ImageTiling::eOptimal,
+        .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferSrc |
+                 vk::ImageUsageFlagBits::eTransferDst,
+        .initialLayout = vk::ImageLayout::eUndefined});
+    const VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkImage raw{};
+    if (vmaCreateImage(instance.GetAllocator(), &info, &alloc, &raw, &g.work_alloc, nullptr) !=
+        VK_SUCCESS) {
+        return false;
+    }
+    g.work = raw;
+    g.work_view = View(instance, g.work);
+    g.ui_views.erase(raw); // owned here, destroyed with the image
+    g.work_w = w;
+    g.work_h = h;
+    return g.work_view != vk::ImageView{};
+}
+
+static bool Compose(const Instance& instance, vk::CommandBuffer cmdbuf, vk::Image src,
+                    vk::ImageLayout src_layout, s32 src_w, s32 src_h, vk::Image ui, u32 ui_w,
+                    u32 ui_h, vk::Image dst, const vk::Rect2D& rect) {
+    if (!ui || !Init(instance) || !Work(instance, ui_w, ui_h)) {
+        return false;
+    }
+    const vk::ImageView ui_view = View(instance, ui);
+    if (!ui_view) {
+        return false;
+    }
+    const auto range = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+    const auto barrier = [&](vk::Image image, vk::AccessFlags from_access, vk::AccessFlags to_access,
+                             vk::ImageLayout from, vk::ImageLayout to) {
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                               vk::PipelineStageFlagBits::eAllCommands, {}, {}, {},
+                               vk::ImageMemoryBarrier{.srcAccessMask = from_access,
+                                                      .dstAccessMask = to_access,
+                                                      .oldLayout = from,
+                                                      .newLayout = to,
+                                                      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                                      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                                      .image = image,
+                                                      .subresourceRange = range});
+    };
+    barrier(g.work, {}, vk::AccessFlagBits::eTransferWrite, vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eTransferDstOptimal);
+    const s32 x0 = (src_w - static_cast<s32>(ui_w)) / 2, y0 = (src_h - static_cast<s32>(ui_h)) / 2;
+    const vk::ImageBlit centre{
+        .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .srcOffsets = std::array{vk::Offset3D{x0, y0, 0},
+                                 vk::Offset3D{x0 + static_cast<s32>(ui_w),
+                                              y0 + static_cast<s32>(ui_h), 1}},
+        .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .dstOffsets = std::array{vk::Offset3D{0, 0, 0},
+                                 vk::Offset3D{static_cast<s32>(ui_w), static_cast<s32>(ui_h), 1}},
+    };
+    cmdbuf.blitImage(src, src_layout, g.work, vk::ImageLayout::eTransferDstOptimal, centre,
+                     vk::Filter::eNearest);
+    barrier(g.work, vk::AccessFlagBits::eTransferWrite,
+            vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite,
+            vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eGeneral);
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *g.pipeline);
+    const vk::DescriptorImageInfo infos[] = {
+        {.imageView = g.work_view, .imageLayout = vk::ImageLayout::eGeneral},
+        {.imageView = ui_view, .imageLayout = vk::ImageLayout::eGeneral}};
+    const std::array writes{
+        vk::WriteDescriptorSet{.dstBinding = 0,
+                               .descriptorCount = 1,
+                               .descriptorType = vk::DescriptorType::eStorageImage,
+                               .pImageInfo = &infos[0]},
+        vk::WriteDescriptorSet{.dstBinding = 1,
+                               .descriptorCount = 1,
+                               .descriptorType = vk::DescriptorType::eStorageImage,
+                               .pImageInfo = &infos[1]}};
+    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *g.layout, 0, writes);
+    const u32 size[2] = {ui_w, ui_h};
+    cmdbuf.pushConstants(*g.layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(size), size);
+    cmdbuf.dispatch((ui_w + 7) / 8, (ui_h + 7) / 8, 1);
+    barrier(g.work, vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eTransferRead,
+            vk::ImageLayout::eGeneral, vk::ImageLayout::eTransferSrcOptimal);
+    const vk::ImageBlit out{
+        .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
+                                 vk::Offset3D{static_cast<s32>(ui_w), static_cast<s32>(ui_h), 1}},
+        .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .dstOffsets = std::array{vk::Offset3D{rect.offset.x, rect.offset.y, 0},
+                                 vk::Offset3D{rect.offset.x + static_cast<s32>(rect.extent.width),
+                                              rect.offset.y + static_cast<s32>(rect.extent.height),
+                                              1}},
+    };
+    cmdbuf.blitImage(g.work, vk::ImageLayout::eTransferSrcOptimal, dst,
+                     vk::ImageLayout::eTransferDstOptimal, out, vk::Filter::eLinear);
+    static bool reported = false;
+    if (!std::exchange(reported, true)) {
+        std::fprintf(stderr, "SOTC OVERSCAN: showing the centre %ux%u of %dx%d with the UI over it\n",
+                     ui_w, ui_h, src_w, src_h);
+    }
+    return true;
+}
+} // namespace OverscanCompose
 
 [[nodiscard]] vk::ImageBlit MakeImageBlitFit(s32 frame_width, s32 frame_height, s32 swapchain_width,
                                              s32 swapchain_height) {
@@ -1055,6 +1250,10 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             pp_pass.Render(cmdbuf, scaled, image_size, hudless, pp_settings);
         }
         frame->hudless = &hudless;
+        frame->overscan_ui = Overscan::Active() && !frame->is_hdr
+                                 ? rasterizer->TakeOverscanUi(cpu_address, frame->overscan_ui_width,
+                                                              frame->overscan_ui_height)
+                                 : vk::Image{};
         Dlssg::NoteHudless(frame->id, hudless.image, hudless.image_view,
                            swapchain.GetSurfaceFormat().format, hudless.width, hudless.height);
         // sotc: SOTC_SHOT_HUDLESS=<file>: when the file appears it is removed and this game frame
@@ -1370,8 +1569,17 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                     vk::Offset3D{rect.offset.x + static_cast<s32>(rect.extent.width),
                                  rect.offset.y + static_cast<s32>(rect.extent.height), 1}},
             };
-            cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
-                             vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
+            if (!frame->overscan_ui || !frame->hudless ||
+                !OverscanCompose::Compose(instance, cmdbuf, frame->hudless->image,
+                                          vk::ImageLayout::eGeneral,
+                                          static_cast<s32>(frame->width),
+                                          static_cast<s32>(frame->height), frame->overscan_ui,
+                                          frame->overscan_ui_width, frame->overscan_ui_height,
+                                          swapchain_image, rect)) {
+                cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal,
+                                 swapchain_image, vk::ImageLayout::eTransferDstOptimal, blit,
+                                 vk::Filter::eLinear);
+            }
             const std::array back{
                 vk::ImageMemoryBarrier{
                     .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
@@ -1605,8 +1813,12 @@ bool Presenter::PresentGenerated(Frame* frame) {
     auto& scheduler = present_scheduler;
     const auto cmdbuf = scheduler.CommandBuffer();
     const vk::Image generated =
-        FsrFg::Generate(cmdbuf, frame->id, frame->image, frame->width, frame->height,
-                        frame->hudless ? frame->hudless->image : vk::Image{});
+        // sotc: Overscan: frames generated from the scene alone; the UI goes over the centre.
+        frame->overscan_ui && frame->hudless
+            ? FsrFg::Generate(cmdbuf, frame->id, frame->hudless->image, frame->width,
+                              frame->height, vk::Image{})
+            : FsrFg::Generate(cmdbuf, frame->id, frame->image, frame->width, frame->height,
+                              frame->hudless ? frame->hudless->image : vk::Image{});
 
     // FSR 3 reads the game frame and its inputs: after the frame's own commands.
     if (frame->ready_semaphore == draw_scheduler.GetWorkSemaphore()->Handle()) {
@@ -1681,8 +1893,14 @@ bool Presenter::PresentGenerated(Frame* frame) {
                        vk::Offset3D{rect.offset.x + static_cast<s32>(rect.extent.width),
                                     rect.offset.y + static_cast<s32>(rect.extent.height), 1}},
     };
-    cmdbuf.blitImage(generated, vk::ImageLayout::eGeneral, swapchain_image,
-                     vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
+    if (!frame->overscan_ui ||
+        !OverscanCompose::Compose(instance, cmdbuf, generated, vk::ImageLayout::eGeneral,
+                                  static_cast<s32>(frame->width), static_cast<s32>(frame->height),
+                                  frame->overscan_ui, frame->overscan_ui_width,
+                                  frame->overscan_ui_height, swapchain_image, rect)) {
+        cmdbuf.blitImage(generated, vk::ImageLayout::eGeneral, swapchain_image,
+                         vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
+    }
     // sotc: SOTC_SHOT_GENERATED=<file>: when the file appears it is removed and the next generated
     // frame is saved as a screenshot ("hud" file name, without the overlay): checking frame
     // generation (BB_FRAME_DUMP_TRIGGER saves the game frames).
@@ -1855,6 +2073,7 @@ Frame* Presenter::GetRenderFrame(bool game_frame) {
         RecreateFrame(frame, expected_frame_width, expected_frame_height);
     }
     frame->hudless = nullptr;
+    frame->overscan_ui = vk::Image{};
 
     return frame;
 }

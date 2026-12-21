@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.81 — 2026-12-21
+- 🎞️ **30 FPS liso com V-Sync** (#549, #530): o ritmo dos quadros agora segue a frequência real do monitor (59,94, 60, 70, 75, 120, 144 Hz…), em vez de um relógio fixo de 60 Hz. Antes, a 30 FPS o jogo ficava liso por 10–20 s e de repente engasgava, sem cair o FPS. Em 70 e 75 Hz o 30 FPS nunca é 100% liso (a conta não fecha), mas fica estável. `SOTC_DISPLAY_PACING=0` volta ao antigo.
+- 🖥️ **"Frequência do monitor" no lançador** (aba Gráficos): **Automático** detecta o monitor da janela e mostra se combina com o FPS escolhido ("60 Hz — 30 FPS = 2 atualizações por quadro ✓"). Também dá para escolher o valor à mão (59,94 a 240 Hz). O lançador nunca muda a frequência do Windows.
+- 🌾 **Grama e mato até mais longe** (#548, análise do jogador): os controles de distância da grama e do mato no F1 agora também afastam o limite onde ela aparece, e o anel de grama surgindo em volta do Wander some. Em 1x (padrão) nada muda. `SOTC_GRASS_CULL=0` volta ao antigo.
+- ⚠️ **Aviso do PS4 Pro com DLSS/FSR 4** (#531): com o modo PS4 Pro ligado, o DLSS e o FSR 4 não reduzem a resolução interna e podem ficar mais lentos que o nativo. O lançador agora avisa na aba Gráficos; nada muda sozinho.
+- 🐧 **Steam Machine / Linux** (#544): aberto pelo modo de jogo da Steam, o lançador agora encontra a placa de vídeo para o perfil Auto de memória. O lançador explica que no Linux o upscaler é o FSR 1 (DLSS e FSR 4/3.1 só existem como DLL do Windows); a geração de quadros FSR 3 funciona.
+
+### English
+- 🎞️ **Smooth 30 FPS with V-Sync** (#549, #530): frame pacing now follows the monitor's real refresh rate (59.94, 60, 70, 75, 120, 144 Hz…) instead of a fixed 60 Hz clock. At 30 FPS the game used to be smooth for 10–20 s and then stutter without an FPS drop. At 70 and 75 Hz 30 FPS can never be perfectly even, but it stays steady. `SOTC_DISPLAY_PACING=0` restores the old path.
+- 🖥️ **"Monitor refresh" in the launcher** (Graphics tab): **Automatic** detects the window's monitor and shows whether it matches the chosen FPS. A value can also be picked by hand (59.94 to 240 Hz). The launcher never changes Windows' refresh rate.
+- 🌾 **Grass and weeds reach farther** (#548, player's analysis): the F1 grass and weed distance sliders now also move the hard cut where grass appears, so the pop-in ring around Wander goes away. At 1x (default) nothing changes. `SOTC_GRASS_CULL=0` restores the old cut.
+- ⚠️ **PS4 Pro warning with DLSS/FSR 4** (#531): with PS4 Pro mode on, DLSS and FSR 4 keep the full render size and can be slower than native. The launcher now warns in the Graphics tab; nothing changes by itself.
+- 🐧 **Steam Machine / Linux** (#544): started from Steam's game mode, the launcher now finds the GPU for the Auto video memory profile. It explains that on Linux the upscaler is FSR 1 (DLSS and FSR 4/3.1 exist only as Windows DLLs); FSR 3 frame generation works.
+
 ## 0.80.2 — 2026-12-16
 Correções trazidas do fork de **Oussama268** (v0.79.1-opt19), com o crédito do autor:
 - 🟦 **Intel Arc: o jogo não fecha mais dentro do driver ao salvar o cache de pipelines** (#491, #505): no driver da Intel para Windows o cache do driver passa a ser salvo só ao fechar a janela; nas outras placas nada muda.

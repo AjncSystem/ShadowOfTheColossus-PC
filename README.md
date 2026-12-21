@@ -1,4 +1,4 @@
-# Shadow of the Colossus — PC native port · v0.80.2
+# Shadow of the Colossus — PC native port · v0.81
 
 <a href="https://recomplauncher.com/game/shadowofthecolossus-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -385,6 +385,7 @@ chmod +x SotC-PC-*-linux-x86_64.AppImage
 
 | Version | Improvements and fixes |
 |---|---|
+| **0.81** | 🎞️ **Smooth 30 FPS with V-Sync**: pacing follows the monitor's real refresh rate, with a "Monitor refresh" choice in the launcher (#549). 🌾 Grass distance sliders move the grass cut too (#548). ⚠️ PS4 Pro warning with DLSS/FSR 4 (#531). 🐧 Steam Machine GPU detection (#544). |
 | **0.80.2** | 🟦 **Intel Arc**: no crash in the driver while saving the pipeline cache (#491, #505). 🟥 **RX 570 / older AMD**: far fewer stalls in new areas. 🖼️ Textures written mid-frame seen by reused binds. 🩺 Better crash logs. All from **Oussama268**'s fork. |
 | **0.80.1** | 🖥️ **Vert+ for screens taller than 16:9** (16:10, 4:3, handhelds; simonwjackson, #515) and a **Window size** output. ⚠️ Warning on Unlimited FPS (colossi physics, #534). 🎞️ Frame generation without the interface always on (#533). |
 | **0.80** | 🖼️ **Grey/white rectangles over the sky and particles fixed** (#488, #504, #526: `SOTC_TEX_GATHER` off by default). ✨ **SotC Enhance**: the port's own image pass, Light / Soft / Aggressive, switched live with **Home** (~0.07 ms). 🏆 **Trophies** (Alexatre, #520): record, on-screen card with icon and sound, F1 Trophies tab, platinum. Plus everything from 0.79.2. 🐧 AppImage self-update (#532). |

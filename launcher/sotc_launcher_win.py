@@ -223,7 +223,7 @@ APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), '
                 'mouse_sens': '1.0', 'mouse_invert': False, 'neo': False, 'fx_vignette': True,
                 'fx_fog': True, 'fx_ssao': True, 'fx_motionblur': False, 'engine_cvars': '', 'perf_culling': True,
                 'perf_record_thread': True, 'perf_dma': True, 'gpu_submit': 'auto', 'vram_use': 'normal', 'vram_profile': 'auto', 'gpu_vram_mb': 0, 'volume': '100', 'shadow_reuse': '0', 'grass_shadows': '2', 'grass_distance': '1', 'grass_height': '1', 'weed_distance': '1', 'weed_height': '1', 'grass_fade': '1', 'grass_detail': '1', 'library_dirs': [], 'keys': {},
-                'auto_setup': True, 'dlc_dir': '', 'framegen': 'off', 'fg_hudless': True, 'fg_mult': '2',
+                'auto_setup': True, 'dlc_dir': '', 'framegen': 'off', 'fg_hudless': True, 'fg_overscan': True, 'fg_mult': '2',
                 'dlss_mode': 'quality', 'dlss_sharpen': '0', 'dlss_ui_sharpen': '3', 'dlss_sky_sharpen': '2',
                 'dlss_compare': False, 'hdr_sdr': False,
                 'check_updates': True, 'skip_version': '', 'play_mode': 'custom', 'exit_backup': True, 'news_seen': '', 'expert_view': False, 'windows_title_bar': False, 'game_monitor': '', 'minimize_to_tray': False, 'display_hz': 'auto'}
@@ -1260,6 +1260,16 @@ def game_environment(s):
         env['SOTC_RENDER_RES'] = dlss_render(output, s.get('dlss_mode'))
     elif output not in ('1280x720', '1920x1080') and env['SOTC_NEO'] == '0':
         env['SOTC_RENDER_RES'] = render_size(output)
+    # sotc (#480, #533): FSR 3 overscan. With FSR 3 chosen here (not switched on with F8 while
+    # playing: the render size is set at the start) the game renders a little more than the window
+    # (the smallest 16:9 grid size at least 6% wider), with its view opened as much, and the window
+    # shows the centre, unchanged: the edges FSR 3 used to guess (they shook when the camera turned
+    # fast) are real scene. 16:9 outputs of 1080p and up, FSR 1 path, no PS4 Pro mode, no HDR.
+    overscan = fg_overscan_size(output, framegen, upscaler, env, s)
+    if overscan:
+        env['SOTC_FG_OVERSCAN'] = f'{int(overscan.split("x")[0]) / int(output.split("x")[0]):.6f}'
+        env['SOTC_RENDER_RES'] = overscan
+        env['SOTC_OUTPUT_RES'] = overscan
     # DLSS: FSR 1 stays the upscaler of frames without the game's scene (menus) and the fallback
     # without an RTX card or the NVIDIA DLLs.
     env['BB_FSR1'] = '1' if upscaler in ('fsr1', 'dlss', 'fsr4') else '0'
@@ -1323,6 +1333,25 @@ def dlss_render(output, mode):
     rh = min(exact, key=lambda rh: abs(rh - target)) if exact else max(360, round(target / 8) * 8)
     rw = max(640, round(rh * w / h / 8) * 8)
     return f'{rw}x{rh}'
+
+
+def fg_overscan_size(output, framegen, upscaler, env, s):
+    """The render size of the FSR 3 overscan for this output, '' when it does not apply."""
+    if framegen != 'fsr' or not s.get('fg_overscan', True) or upscaler != 'fsr1':
+        return ''
+    if env.get('SOTC_NEO') == '1' or s.get('hdr') or s.get('hdr_sdr') or \
+            env.get('SOTC_RENDER_RES', output) != output:
+        return ''
+    try:
+        w, h = map(int, output.split('x'))
+    except ValueError:
+        return ''
+    if w * 9 != h * 16 or h < 1080:
+        return ''
+    ow = w + 128
+    while ow < w * 1.06:
+        ow += 128
+    return f'{ow}x{ow * 9 // 16}'
 
 
 def render_size(output):
@@ -2167,6 +2196,16 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.check(f, 'hdr', _('HDR', 'HDR'),
                    _('Saída HDR10 e a renderização HDR do jogo. Ligue o HDR do Windows antes de jogar.',
                      'HDR10 output and the game\'s HDR rendering. Turn on Windows HDR before playing.'))
+        self.check(f, 'fg_overscan', _('Bordas do FSR 3 sem tremor (recomendado)',
+                                       'FSR 3 edges without shaking (recommended)'),
+                   _('Com o FSR 3 escolhido aqui, o jogo desenha um pouco além da tela e mostra só o centro, '
+                     'sem zoom e com a interface no tamanho normal: as bordas não se soltam ao girar a câmera '
+                     'rápido. Custa ~13% a mais de pixels. Não vale ao ligar o FSR 3 com F8 no meio do jogo, '
+                     'nem com DLSS, modo PS4 Pro, HDR ou telas que não sejam 16:9.',
+                     'With FSR 3 chosen here, the game draws a little beyond the screen and shows only the '
+                     'centre, with no zoom and the interface at its normal size: the edges no longer break up '
+                     'when the camera turns fast. Costs ~13% more pixels. Not when FSR 3 is turned on with F8 '
+                     'while playing, nor with DLSS, PS4 Pro mode, HDR or screens other than 16:9.'))
         self.check(f, 'fg_hudless', _('Geração de quadros sem a interface (recomendado)',
                                       'Frame generation without the interface (recommended)'),
                    _('Gera os quadros intermediários só com a cena e põe a interface por cima, sem interpolá-la: '
@@ -3866,7 +3905,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
     LIVE_KEYS = ('fps_mode', 'framegen', 'textures', 'shadow_reuse', 'volume', 'upscaler', 'sharpness', 'enhance', 'rumble',
                  'fullscreen', 'show_fps', 'output_res', 'dlss_mode', 'dlss_sharpen', 'neo', 'hdr', 'af16',
                  'present_mode', 'fx_fog', 'fx_vignette', 'fx_ssao', 'fx_motionblur', 'fps_dynamic', 'fg_mult',
-                 'fg_hudless', 'vram_use', 'grass_detail', 'grass_distance', 'grass_height', 'weed_distance',
+                 'fg_hudless', 'fg_overscan', 'vram_use', 'grass_detail', 'grass_distance', 'grass_height', 'weed_distance',
                  'weed_height', 'grass_shadows', 'grass_fade', 'audio_channels', 'audio_lfe', 'sound_firmware',
                  'mouse', 'mouse_sens', 'mouse_invert', 'button_icons', 'ui_language', 'language', 'skip_logos',
                  'skip_film', 'play_mode', 'debug_menu', 'debug_watch', 'dlss_compare')

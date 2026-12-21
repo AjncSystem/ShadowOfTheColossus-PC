@@ -2415,17 +2415,6 @@ void Rasterizer::KeepOverscanUi() {
     const bool broken = std::exchange(ui_shadow_broken, false);
     auto& target = overscan_ui_images[hudless_vo];
     const u32 w = Overscan::Inner(hudless_vo_width), h = Overscan::Inner(hudless_vo_height);
-    {
-        static u32 frames = 0, with_draws = 0, broken_frames = 0;
-        with_draws += draws ? 1 : 0;
-        broken_frames += broken ? 1 : 0;
-        if (++frames % 300 == 0) {
-            std::fprintf(stderr, "SOTC OVERSCAN: 300 composites, %u with UI draws, %u not redrawn; "
-                                 "shadow %ux%u for %ux%u\n",
-                         with_draws, broken_frames, ui_shadow.width, ui_shadow.height, w, h);
-            with_draws = broken_frames = 0;
-        }
-    }
     if (broken || (draws && (ui_shadow.width != w || ui_shadow.height != h))) {
         target.fresh = false;
         return;
@@ -2511,8 +2500,6 @@ void Rasterizer::KeepOverscanUi() {
     cmdbuf.pipelineBarrier2(vk::DependencyInfo{
         .imageMemoryBarrierCount = draws ? 2u : 1u, .pImageMemoryBarriers = post.data()});
     target.fresh = true;
-    overscan_post_vo = hudless_vo; // the draws into it after this composite: BeginOverscanPost
-    overscan_post_draws = 0;
     static bool reported = false;
     if (!std::exchange(reported, true)) {
         std::fprintf(stderr, "SOTC OVERSCAN: UI layer %ux%u drawn again at %ux%u (%u draws)\n",
@@ -2520,167 +2507,13 @@ void Rasterizer::KeepOverscanUi() {
     }
 }
 
-// sotc: Overscan: a draw into the video out image after its composite (the subtitles, drawn over
-// the final image and not into the UI layer) is drawn again into an image of that address at the
-// window's size, viewport and scissor scaled, over a transparent start.
-bool Rasterizer::BeginOverscanPost(const GraphicsPipeline* pipeline, const RenderState& state) {
-    auto& target = overscan_post_images[hudless_vo];
-    const u32 w = Overscan::Inner(hudless_vo_width), h = Overscan::Inner(hudless_vo_height);
-    if (target.image && (target.width != w || target.height != h || target.rt_format != hudless_vo_format)) {
-        (void)instance.GetDevice().waitIdle();
-        DestroyHudless(target);
-    }
-    if (!target.image) {
-        if (!CreateHudlessImage(instance, hudless_vo_format, w, h,
-                                vk::ImageUsageFlagBits::eColorAttachment |
-                                    vk::ImageUsageFlagBits::eTransferSrc,
-                                target.image, target.rt_view, target.allocation)) {
-            return false;
-        }
-        target.rt_format = hudless_vo_format;
-        target.width = w;
-        target.height = h;
-    }
-    if (pipeline->GetGraphicsKey().color_samples[0] > 1 || state.num_layers != 1) {
-        return false;
-    }
-    const float sx = float(w) / float(hudless_vo_width), sy = float(h) / float(hudless_vo_height);
-    auto& dynamic = scheduler.GetDynamicState();
-    ui_shadow_viewports = dynamic.viewports;
-    ui_shadow_scissors = dynamic.scissors;
-    Viewports viewports = dynamic.viewports;
-    for (auto& vp : viewports) {
-        vp.x *= sx;
-        vp.y *= sy;
-        vp.width *= sx;
-        vp.height *= sy;
-    }
-    Scissors scissors = dynamic.scissors;
-    for (auto& sc : scissors) {
-        const s64 x0 = s64(std::floor(sc.offset.x * sx)), y0 = s64(std::floor(sc.offset.y * sy));
-        const s64 x1 = s64(std::ceil((sc.offset.x + s64(sc.extent.width)) * sx));
-        const s64 y1 = s64(std::ceil((sc.offset.y + s64(sc.extent.height)) * sy));
-        sc.offset = vk::Offset2D{s32(x0), s32(y0)};
-        sc.extent = vk::Extent2D{u32(std::min<s64>(x1 - x0, 0x7fffffff - x0)),
-                                 u32(std::min<s64>(y1 - y0, 0x7fffffff - y0))};
-    }
-    scheduler.EndRendering();
-    const bool first = overscan_post_draws++ == 0;
-    const auto to_target = vk::ImageMemoryBarrier2{
-        .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
-        .srcAccessMask = first ? vk::AccessFlagBits2::eNone : vk::AccessFlagBits2::eColorAttachmentWrite,
-        .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-        .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite | vk::AccessFlagBits2::eColorAttachmentRead,
-        .oldLayout = first ? vk::ImageLayout::eUndefined : vk::ImageLayout::eColorAttachmentOptimal,
-        .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
-        .image = target.image,
-        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
-    };
-    scheduler.CommandBuffer().pipelineBarrier2(
-        vk::DependencyInfo{.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_target});
-    RenderState post = state;
-    auto& color = post.color_attachments[0];
-    color.image_view = target.rt_view;
-    color.image_layout = vk::ImageLayout::eColorAttachmentOptimal;
-    color.is_clear = first ? 1 : 0;
-    color.clear_value = {};
-    for (u32 cb = 1; cb < post.num_color_attachments; ++cb) {
-        post.color_attachments[cb].image_view = vk::ImageView{};
-    }
-    post.depth_stencil_attachment.image_view = vk::ImageView{};
-    post.depth_stencil_attachment.depth_clear = false;
-    post.depth_stencil_attachment.stencil_clear = false;
-    post.width = static_cast<u16>(w);
-    post.height = static_cast<u16>(h);
-    scheduler.BeginRendering(post);
-    dynamic.SetViewports(viewports);
-    dynamic.SetScissors(scissors);
-    dynamic.Commit(instance, scheduler.CommandBuffer());
-    static bool reported = false;
-    if (!std::exchange(reported, true)) {
-        std::fprintf(stderr, "SOTC OVERSCAN: draws over the final image after the composite drawn "
-                             "again at %ux%u\n", w, h);
-    }
-    return true;
-}
-
-vk::Image Rasterizer::TakeOverscanUi(VAddr address, u32& width, u32& height, vk::Image& post,
-                                     bool& post_linear) {
-    post = vk::Image{};
+vk::Image Rasterizer::TakeOverscanUi(VAddr address, u32& width, u32& height) {
     const auto it = overscan_ui_images.find(address);
     if (it == overscan_ui_images.end() || !std::exchange(it->second.fresh, false)) {
         return {};
     }
     width = it->second.width;
     height = it->second.height;
-    // The draws after the composite, as RGBA8 UNORM for fg_overscan.comp (an sRGB video out image
-    // blits as linear values).
-    const auto pit = overscan_post_images.find(address);
-    if (address == overscan_post_vo && overscan_post_draws && pit != overscan_post_images.end() &&
-        pit->second.width == width && pit->second.height == height) {
-        auto& rgba = overscan_post_rgba[address];
-        if (rgba.image && (rgba.width != width || rgba.height != height)) {
-            (void)instance.GetDevice().waitIdle();
-            DestroyHudless(rgba);
-        }
-        if (!rgba.image &&
-            CreateHudlessImage(instance, vk::Format::eR8G8B8A8Unorm, width, height,
-                               vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eStorage,
-                               rgba.image, rgba.rt_view, rgba.allocation)) {
-            rgba.width = width;
-            rgba.height = height;
-        }
-        if (rgba.image) {
-            scheduler.EndRendering();
-            const auto cmdbuf = scheduler.CommandBuffer();
-            const auto range = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-            const std::array pre{
-                vk::ImageMemoryBarrier2{
-                    .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-                    .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
-                    .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
-                    .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
-                    .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
-                    .newLayout = vk::ImageLayout::eTransferSrcOptimal,
-                    .image = pit->second.image,
-                    .subresourceRange = range},
-                vk::ImageMemoryBarrier2{
-                    .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
-                    .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
-                    .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
-                    .oldLayout = vk::ImageLayout::eUndefined,
-                    .newLayout = vk::ImageLayout::eTransferDstOptimal,
-                    .image = rgba.image,
-                    .subresourceRange = range}};
-            cmdbuf.pipelineBarrier2(vk::DependencyInfo{.imageMemoryBarrierCount = 2,
-                                                       .pImageMemoryBarriers = pre.data()});
-            const vk::ImageBlit blit{
-                .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-                .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(width), s32(height), 1}},
-                .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-                .dstOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(width), s32(height), 1}},
-            };
-            cmdbuf.blitImage(pit->second.image, vk::ImageLayout::eTransferSrcOptimal, rgba.image,
-                             vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eNearest);
-            const auto post_barrier = vk::ImageMemoryBarrier2{
-                .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
-                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
-                .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
-                .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
-                .oldLayout = vk::ImageLayout::eTransferDstOptimal,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .image = rgba.image,
-                .subresourceRange = range};
-            cmdbuf.pipelineBarrier2(vk::DependencyInfo{.imageMemoryBarrierCount = 1,
-                                                       .pImageMemoryBarriers = &post_barrier});
-            post = rgba.image;
-            const vk::Format f = pit->second.rt_format;
-            post_linear = f == vk::Format::eB8G8R8A8Srgb || f == vk::Format::eR8G8B8A8Srgb ||
-                          f == vk::Format::eA8B8G8R8SrgbPack32;
-        }
-    }
-    overscan_post_vo = 0;
-    overscan_post_draws = 0;
     return it->second.image;
 }
 
@@ -2997,19 +2830,6 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Pipeline* resolve
         } else {
             shadow_cmdbuf.draw(regs.num_indices, regs.num_instances.NumInstances(), vertex_offset,
                                instance_offset);
-        }
-        EndUiShadow();
-    }
-    // sotc: Overscan: a draw over the final image after its composite (BeginOverscanPost).
-    if (hudless_ui_info < 0 && hudless_vo && hudless_vo == overscan_post_vo &&
-        Overscan::Active() && BeginOverscanPost(pipeline, state)) {
-        const auto post_cmdbuf = scheduler.CommandBuffer();
-        if (is_indexed) {
-            post_cmdbuf.drawIndexed(regs.num_indices, regs.num_instances.NumInstances(), 0,
-                                    s32(vertex_offset), instance_offset);
-        } else {
-            post_cmdbuf.draw(regs.num_indices, regs.num_instances.NumInstances(), vertex_offset,
-                             instance_offset);
         }
         EndUiShadow();
     }

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <boost/container/small_vector.hpp>
 
 #include "shader_recompiler/info.h"
@@ -119,14 +121,38 @@ void ComputePipeline::CreatePipeline() {
         .module = module,
         .pName = "main",
     };
+    // sotc (#546): SOTC_COMPUTE_NO_OPT=1 (test switch, off by default) asks the driver not to
+    // optimise compute pipelines. On an Intel Arc A580 (driver 101.9175) some compute pipelines
+    // took 25-31 s each in the Intel graphics compiler (igc-default64.dll), with the driver
+    // cache loaded too, and stopped the game for 15 s or more. The SPIR-V and our shader cache
+    // do not change; only the driver's own pipeline cache entry does.
+    static const bool no_opt = [] {
+        const char* v = std::getenv("SOTC_COMPUTE_NO_OPT");
+        const bool on = v && v[0] == '1';
+        if (on) {
+            std::fprintf(stderr, "SOTC compute pipelines: driver optimisation off (SOTC_COMPUTE_NO_OPT=1)\n");
+        }
+        return on;
+    }();
     const vk::ComputePipelineCreateInfo compute_pipeline_ci = {
+        .flags = no_opt ? vk::PipelineCreateFlagBits::eDisableOptimization
+                        : vk::PipelineCreateFlags{},
         .stage = shader_ci,
         .layout = *pipeline_layout,
     };
+    const auto build_start = std::chrono::steady_clock::now();
     auto [pipeline_result, pipe] = [&] {
         const DriverCacheGate::Use cache_use; // sotc: not while the driver cache is being read
         return instance.GetDevice().createComputePipelineUnique(cache, compute_pipeline_ci);
     }();
+    // sotc (#546): which compute shader the driver takes seconds on (the SLOW BUILD line of the
+    // pipeline cache does not say), so a report can name it.
+    if (const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                                  build_start).count();
+        ms >= 5000.0) {
+        std::fprintf(stderr, "SOTC SLOW COMPUTE %s: %.0f ms in the driver%s\n",
+                     GetDebugString().c_str(), ms, from_cache ? " (from the cache)" : "");
+    }
     if (pipeline_result != vk::Result::eSuccess && from_cache) {
         // sotc: as for graphics pipelines, a cached one the driver refuses is dropped.
         LOG_WARNING(Render_Vulkan, "Cached compute pipeline {} failed to build: {}", GetDebugString(),

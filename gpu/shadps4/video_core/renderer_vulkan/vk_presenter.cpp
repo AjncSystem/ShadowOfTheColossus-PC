@@ -355,6 +355,9 @@ static bool Compose(const Instance& instance, vk::CommandBuffer cmdbuf, vk::Imag
     cmdbuf.dispatch((ui_w + 7) / 8, (ui_h + 7) / 8, 1);
     barrier(g.work, vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eTransferRead,
             vk::ImageLayout::eGeneral, vk::ImageLayout::eTransferSrcOptimal);
+    if (!dst) {
+        return true; // the shown image stays in g.work (transfer source): SOTC_SHOT_HUDLESS
+    }
     const vk::ImageBlit out{
         .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
         .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
@@ -1286,6 +1289,25 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                 CopyImageToReadback(cmdbuf, source, vk::ImageLayout::eTransferSrcOptimal,
                                     *readback);
                 to(vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eGeneral);
+                draw_scheduler.DeferPriorityOperation(
+                    [readback] { SavePendingScreenshot(*readback); });
+            }
+            // sotc (#480, #533): Overscan: a third screenshot of this same frame, as the window
+            // shows it (the centre with the UI over it): checking the framing against the whole
+            // HUD-less frame above without a second run (test only, SOTC_SHOT_HUDLESS).
+            if (frame->overscan_ui &&
+                OverscanCompose::Compose(instance, cmdbuf, hudless.image, vk::ImageLayout::eGeneral,
+                                         static_cast<s32>(frame->width),
+                                         static_cast<s32>(frame->height), frame->overscan_ui,
+                                         frame->overscan_ui_width, frame->overscan_ui_height,
+                                         vk::Image{}, vk::Rect2D{})) {
+                auto readback = std::make_shared<ScreenshotReadback>(
+                    instance, ScreenshotKind::WithOverlays,
+                    BuildScreenshotPaths(ScreenshotKind::WithOverlays, 1),
+                    frame->overscan_ui_width, frame->overscan_ui_height,
+                    vk::Format::eR8G8B8A8Unorm, false);
+                CopyImageToReadback(cmdbuf, OverscanCompose::g.work,
+                                    vk::ImageLayout::eTransferSrcOptimal, *readback);
                 draw_scheduler.DeferPriorityOperation(
                     [readback] { SavePendingScreenshot(*readback); });
             }

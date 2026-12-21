@@ -243,6 +243,32 @@ static void StartWatcher() {
 #endif
 }
 
+// sotc: with FSR 3 frame generation two frames reach the screen per game frame, so the game rate
+// must be the monitor's refresh over an even number or the frames are shown for 1 and 2 refreshes
+// in turn (60 and 120 on 144 Hz shook: letters and fast camera turns). The paced rate becomes
+// hz / (2n), the closest to the chosen one: 72 for 60 on 144 Hz, 36 for 30 on 144 Hz, 60 and 30 on
+// 120 Hz, 30 on 60 Hz. The game's logic follows the real time. SOTC_FG_DISPLAY_RATE=0: off.
+static double FrameGenRate(double fps) {
+    static const bool on = [] {
+        const char* v = std::getenv("SOTC_FG_DISPLAY_RATE");
+        return !v || v[0] != '0';
+    }();
+    const u64 ps = g_period_ps.load(std::memory_order_relaxed);
+    if (!on || ps == 0 || Vulkan::FrameGen::Current() != Vulkan::FrameGen::Mode::Fsr) {
+        return fps;
+    }
+    const double hz = 1e12 / double(ps);
+    const double n = std::max(1.0, std::round(hz / (2.0 * fps)));
+    const double rate = hz / (2.0 * n);
+    static double logged = 0.0;
+    if (std::abs(rate - logged) > 0.01) {
+        logged = rate;
+        std::fprintf(stderr, "SOTC FG DISPLAY RATE: %.0f FPS asked, %.3f FPS paced (%.3f Hz / %.0f)\n",
+                     fps, rate, hz, 2.0 * n);
+    }
+    return rate;
+}
+
 // One paced frame rate (30 or 60): aims each flip at a real vblank.
 class Pacer {
 public:
@@ -1923,10 +1949,11 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 (live_limit >= 0 ? live_limit == 60 : start_limit_vblanks == vblanks_for(60)) &&
                 SotcFpsCap::dynamic_limit.load(std::memory_order_relaxed) == 0;
             bool known60 = false;
-            const bool due60 = limit_is_60 && display_pacer.Due(60.0, known60);
+            const double fps60 = DisplayPacing::FrameGenRate(60.0);
+            const bool due60 = limit_is_60 && display_pacer.Due(fps60, known60);
             if (known60) {
                 take_request = due60 && peek_arrival().has_value();
-                paced_fps = 60.0;
+                paced_fps = fps60;
             } else if (limit_vblanks != 0 && !paced) {
                 take_request = vblank_status.count - last_flip_vblank >= limit_vblanks;
             } else if (limit_vblanks != 0) {
@@ -1957,7 +1984,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             }
         } else {
             // sotc (#549, #530): on the real display when it is known (DisplayPacing).
-            const double fps = 60.0 / double(flip_rate + 1);
+            const double fps = DisplayPacing::FrameGenRate(60.0 / double(flip_rate + 1));
             bool known = false;
             const bool due = display_pacer.Due(fps, known);
             if (known) {

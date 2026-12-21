@@ -26,6 +26,9 @@
 #endif
 #include "video_core/renderer_vulkan/vk_dlssg.h"
 
+// sotc (#549): the game window, for the monitor the flips are paced on (videoout driver.cpp).
+std::atomic<void*> g_sotc_game_hwnd{nullptr};
+
 namespace Frontend {
 
 // sotc: the mouse as a PC camera. A click in the window captures it (relative mode, hidden
@@ -149,6 +152,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     if (driver && !std::strcmp(driver, "windows")) {
         window_info.type = WindowSystemType::Windows;
         window_info.render_surface = SDL_GetPointerProperty(wp, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+        g_sotc_game_hwnd.store(window_info.render_surface, std::memory_order_relaxed);
     } else
 #endif
     if (driver && !std::strcmp(driver, "x11")) {

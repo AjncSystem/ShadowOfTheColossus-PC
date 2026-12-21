@@ -25,6 +25,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/sotc_crumbs.h"
+#include "video_core/sotc_gpu_markers.h"
 #include "video_core/sotc_stats.h"
 
 #include <vk_mem_alloc.h>
@@ -357,6 +358,7 @@ void Instance::ReportDeviceFault() const {
         }
         SotcDeviceLostCrumbs();
     }
+    SotcGpuMarkers::Dump(); // sotc: the draw the GPU hung in (SOTC_GPU_MARKERS)
     LOG_CRITICAL(Render_Vulkan, "Vulkan device lost");
     if (!device_fault) {
         LOG_CRITICAL(Render_Vulkan, "VK_EXT_device_fault unavailable, no fault details");
@@ -587,6 +589,10 @@ bool Instance::CreateDevice() {
         device_fault = fault_features.deviceFault;
         device_fault_vendor_binary = fault_features.deviceFaultVendorBinary;
     }
+    // sotc: GPU markers per draw for the device-lost report (sotc_gpu_markers.h): AMD without
+    // VK_EXT_device_fault, or SOTC_GPU_MARKERS=1 on any AMD.
+    amd_buffer_marker = SotcGpuMarkers::Wanted(GetVendorID(), device_fault) &&
+                        add_extension(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
 
     const auto family_properties = physical_device.getQueueFamilyProperties();
     if (family_properties.empty()) {
@@ -949,8 +955,49 @@ bool Instance::CreateDevice() {
     }
 
     CreateAllocator();
+    CreateGpuMarkers(); // sotc: SOTC_GPU_MARKERS
     Dlssg::OnDeviceCreated(*this); // sotc: DLSS Frame Generation (SOTC_DLSSG=1)
     return true;
+}
+
+// sotc: the buffer the GPU writes its markers to (sotc_gpu_markers.h): 8 bytes of host-visible,
+// coherent memory, mapped for good, so the report reads it after a device loss without calling
+// the driver.
+void Instance::CreateGpuMarkers() {
+    if (!amd_buffer_marker) {
+        return;
+    }
+    const VkBufferCreateInfo buffer_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = 256,
+        .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    const VmaAllocationCreateInfo alloc_info = {
+        .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
+                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+        .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    };
+    VkBuffer buffer{};
+    VmaAllocation allocation{};
+    VmaAllocationInfo info{};
+    if (vmaCreateBuffer(allocator, &buffer_info, &alloc_info, &buffer, &allocation, &info) !=
+            VK_SUCCESS ||
+        !info.pMappedData) {
+        std::fprintf(stderr, "GPU: markers per draw unavailable (no host-visible buffer)\n");
+        amd_buffer_marker = false;
+        return;
+    }
+    gpu_marker_buffer = buffer;
+    gpu_marker_allocation = allocation;
+    auto* words = static_cast<volatile u32*>(info.pMappedData);
+    words[0] = 0;
+    words[1] = 0;
+    SotcGpuMarkers::mapped = words;
+    SotcGpuMarkers::on.store(true, std::memory_order_release);
+    std::fprintf(stderr, "GPU: markers per draw on for the device-lost report "
+                         "(VK_AMD_buffer_marker; SOTC_GPU_MARKERS=0: off)\n");
 }
 
 void Instance::CreateAllocator() {

@@ -265,6 +265,24 @@ public:
         }
         cadence = std::max(cadence, 1.0);
         const long long shown = synced ? std::max(target, current + 1) : current + 1;
+        // sotc: every 30 s, the refreshes each frame was aimed to stay (from its own vblank to the
+        // next frame's) and how many came too late for their vblank.
+        if (synced) {
+            ++steps[std::clamp<long long>(shown - last_shown, 0, 4)];
+            late += shown > target;
+        }
+        last_shown = shown;
+        if (const double now = NowMs(); now - stats_ms >= 30000.0) {
+            if (stats_ms > 0.0) {
+                std::fprintf(stderr,
+                             "SOTC DISPLAY PACING 30 s (%.0f FPS at %.3f Hz): refreshes per frame "
+                             "1:%llu 2:%llu 3:%llu 4+:%llu, late %llu\n",
+                             fps, hz, steps[1], steps[2], steps[3], steps[4], late);
+            }
+            steps[0] = steps[1] = steps[2] = steps[3] = steps[4] = 0;
+            late = 0;
+            stats_ms = now;
+        }
         acc += cadence;
         const long long step = static_cast<long long>(std::floor(acc + 1e-9));
         acc -= double(step);
@@ -275,7 +293,9 @@ public:
 private:
     bool synced = false;
     long long target = 0, current = 0;
-    double acc = 0.0, last_fps = 0.0, own_anchor = -1.0;
+    double acc = 0.0, last_fps = 0.0, own_anchor = -1.0, stats_ms = 0.0;
+    long long last_shown = 0;
+    unsigned long long steps[5] = {}, late = 0;
 };
 
 } // namespace DisplayPacing

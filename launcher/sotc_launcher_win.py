@@ -1334,6 +1334,19 @@ def render_size(output):
     return f'{w - w % RENDER_ALIGN}x{h - h % RENDER_ALIGN}'
 
 
+def pro_upscaler_warning(upscaler, neo, output_res, dlss_mode=None):
+    """The Graphics tab warning (#531): with PS4 Pro mode on, DLSS / FSR 4 keep the Pro render size
+    (game_environment lowers it only with the Pro off), so they add their cost and can be slower
+    than native. Empty when it does not apply (another upscaler, DLAA, or an output wider than
+    16:9, which turns the Pro off)."""
+    if upscaler not in ('dlss', 'fsr4') or not neo or dlss_mode == 'dlaa' or is_wide(output_res):
+        return ''
+    return _('Com o modo PS4 Pro ligado, o DLSS/FSR 4 não reduz a resolução interna e pode ficar mais '
+             'lento que o nativo. Desligue o PS4 Pro para ganhar FPS.',
+             'With PS4 Pro mode on, DLSS/FSR 4 does not lower the internal resolution and can be slower '
+             'than native. Turn PS4 Pro mode off to gain FPS.')
+
+
 def is_wide(size):
     """True for a WxH wider than 16:9 (by more than 2%)."""
     try:
@@ -1919,6 +1932,14 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             values['upscaler'] = 'dlss' if 'NVIDIA' in name and 'RTX' in name else 'fsr1'
         return values
 
+    def show_pro_upscaler_hint(self):
+        """The PS4 Pro + DLSS / FSR 4 warning next to the upscaler (#531); changes nothing."""
+        if not hasattr(self, 'pro_upscaler_hint'):
+            return
+        self.pro_upscaler_hint.configure(text=pro_upscaler_warning(
+            self.var('upscaler').get(), self.var('neo').get(), self.var('output_res').get(),
+            self.var('dlss_mode').get()))
+
     def show_vram_profile_hint(self):
         """What the video memory profile does with the card found."""
         if not hasattr(self, 'vram_profile_hint'):
@@ -2160,6 +2181,12 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                    'than the output the window fits the screen and fullscreen uses the whole monitor.'))
         self.row(f, _('Upscaler', 'Upscaler'), self.choice(f, 'upscaler', UPSCALERS),
                  _('FSR 1 amplia com bordas nítidas (quando o jogo renderiza menor que a saída).', 'FSR 1 upscales with sharp edges (when the game renders smaller than the output).'))
+        self.pro_upscaler_hint = ttk.Label(f, text='', style='Muted.TLabel', wraplength=self.px(420),
+                                           justify='left')
+        self.pro_upscaler_hint.grid(row=self.next_row(f), column=0, columnspan=2, sticky='w', pady=(0, 2))
+        for key in ('upscaler', 'neo', 'output_res', 'dlss_mode'):
+            self.var(key).trace_add('write', lambda *_a: self.show_pro_upscaler_hint())
+        self.show_pro_upscaler_hint()
         self.row(f, _('Nitidez (RCAS)', 'Sharpening (RCAS)'), self.choice(f, 'sharpness', SHARPNESS))
         self.row(f, 'SotC Enhance', self.choice(f, 'enhance', ENHANCE),
                  _('Melhoria de imagem do port, sem IA: nitidez adaptativa e ajuste de contraste e cor, em três '

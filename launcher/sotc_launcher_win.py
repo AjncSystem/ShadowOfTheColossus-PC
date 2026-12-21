@@ -422,6 +422,13 @@ UPSCALERS = [('fsr1', ('FSR 1 (AMD, qualquer placa)', 'FSR 1 (AMD, any GPU)')),
              ('fsr4', ('AMD FSR 4.1 (RX 6000+; FSR 3.1 nas outras, experimental)',
                        'AMD FSR 4.1 (RX 6000+; FSR 3.1 on others, experimental)')),
              ('bilinear', ('Bilinear (simples)', 'Bilinear (plain)'))]
+def gpu_capabilities_exe():
+    """bb-gpu-capabilities (the card's name and video memory): in bin/ of a package, out/ of a build."""
+    name = 'bb-gpu-capabilities.exe' if IS_WINDOWS else 'bb-gpu-capabilities'
+    exe = PORT_DIR / 'bin' / name
+    return exe if exe.is_file() else PORT_DIR / 'out' / name
+
+
 if not IS_WINDOWS:  # AMD's SDK ships as Windows DLLs only (vk_fsr4.cpp); DLSS goes through
     # NVIDIA Streamline, also Windows only (vk_dlssg.cpp, #513)
     UPSCALERS = [upscaler for upscaler in UPSCALERS if upscaler[0] not in ('fsr4', 'dlss')]
@@ -2194,6 +2201,11 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                    "The port's own image enhancement, no AI: adaptive sharpening and a contrast and colour touch, "
                    "at three strengths (Light, Soft, Aggressive). The Home key switches it in game."))
         self.section(f, _('NVIDIA DLSS e AMD FSR 4', 'NVIDIA DLSS and AMD FSR 4'))
+        if not IS_WINDOWS:  # #544: the card is found, but these upscalers are Windows libraries
+            self.note(f, _('No Linux o upscaler é o FSR 1, em qualquer placa: o DLSS e o AMD FSR 4.1 / 3.1 '
+                           'existem só como bibliotecas do Windows. A geração de quadros FSR 3 funciona.',
+                           'On Linux the upscaler is FSR 1, on any card: DLSS and AMD FSR 4.1 / 3.1 exist '
+                           'only as Windows libraries. FSR 3 frame generation works.'), top=2)
         self.note(f, _('Com o upscaler DLSS (placas RTX) ou AMD FSR 4.1: o jogo renderiza menor e o upscaler amplia '
                        'com detalhe reconstruído dos quadros anteriores. O FSR 4.1 (inteligência artificial) roda nas '
                        'Radeon RX 6000, 7000 e 9000; nas outras placas o mesmo item usa o FSR 3.1. Sem a placa ou '
@@ -2624,10 +2636,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         return '   ·   '.join(parts)
 
     def detect_gpu(self):
-        name = 'bb-gpu-capabilities.exe' if IS_WINDOWS else 'bb-gpu-capabilities'
-        exe = PORT_DIR / 'bin' / name
-        if not exe.is_file():
-            exe = PORT_DIR / 'out' / name
+        exe = gpu_capabilities_exe()
         env = dict(os.environ)
         if IS_WINDOWS and not (exe.parent / 'SDL3.dll').is_file():
             clang64 = Path(os.environ.get('MSYS2_ROOT', r'C:\msys64')) / 'clang64' / 'bin'
@@ -4127,7 +4136,7 @@ def play_without_window(settings):
         pass
     if not settings.get('gpu_vram_mb'):
         # sotc: the video memory profile's Auto needs the card (the window finds it in detect_gpu).
-        exe = PORT_DIR / 'bin' / 'bb-gpu-capabilities.exe'
+        exe = gpu_capabilities_exe()  # #544: was the Windows name only, so Linux never found the card
         try:
             result = subprocess.run([str(exe), '--live-resolution'], capture_output=True, text=True,
                                     timeout=30, creationflags=NO_WINDOW)

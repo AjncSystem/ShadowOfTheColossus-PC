@@ -2411,10 +2411,27 @@ bool Rasterizer::BeginHudless(const GraphicsPipeline* pipeline, const RenderStat
 // this video out address (the game's double buffering keeps it until the presenter used it); no
 // UI draw this frame clears it, a draw that could not be redrawn leaves it stale (not fresh).
 void Rasterizer::KeepOverscanUi() {
-    const u32 draws = std::exchange(ui_shadow_draws, 0);
-    const bool broken = std::exchange(ui_shadow_broken, false);
+    const u32 draws = std::exchange(ui_shadow_draws, 0) + std::exchange(overscan_noted_draws, 0);
+    const bool broken = std::exchange(ui_shadow_broken, false) |
+                        std::exchange(overscan_noted_broken, false);
+    { // sotc: debug counters, per 300 composites
+        static u32 n = 0, drawn = 0, bad = 0;
+        drawn += draws != 0;
+        bad += broken;
+        if (++n == 300) {
+            std::fprintf(stderr, "SOTC OVERSCAN: 300 composites, %u with UI draws, %u broken; "
+                                 "shadow %ux%u, video out %ux%u, UI layer %ux%u\n",
+                         drawn, bad, ui_shadow.width, ui_shadow.height, hudless_vo_width,
+                         hudless_vo_height, overscan_ui_width, overscan_ui_height);
+            n = drawn = bad = 0;
+        }
+    }
     auto& target = overscan_ui_images[hudless_vo];
-    const u32 w = Overscan::Inner(hudless_vo_width), h = Overscan::Inner(hudless_vo_height);
+    u32 w = 0, h = 0; // the window's size (DLSS super resolution: the video out may differ)
+    if (!Overscan::Window(w, h)) {
+        w = Overscan::Inner(hudless_vo_width);
+        h = Overscan::Inner(hudless_vo_height);
+    }
     if (broken || (draws && (ui_shadow.width != w || ui_shadow.height != h))) {
         target.fresh = false;
         return;
@@ -2706,6 +2723,10 @@ void Rasterizer::NoteUiShadow() {
     }
     const bool ok = ui_shadow_draws && !ui_shadow_broken;
     Dlssg::NoteUiShadow(ok ? ui_shadow.image : vk::Image{}, ui_shadow.width, ui_shadow.height);
+    // sotc: Overscan: with DLSS super resolution this runs at the composite's bind, before
+    // KeepOverscanUi at its draw: keep this frame's UI draws for it.
+    overscan_noted_draws += ui_shadow_draws; // may run twice for one composite (two bind checks)
+    overscan_noted_broken |= ui_shadow_broken;
     ui_shadow_draws = 0;
     ui_shadow_broken = false;
 }
@@ -6569,7 +6590,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             (rt_address == overscan_ui_addr[0] || rt_address == overscan_ui_addr[1]) &&
             image->info.size.width == overscan_ui_width &&
             image->info.size.height == overscan_ui_height;
-        if (overscan_ui) {
+        if (overscan_ui && !Overscan::Window(ui_shadow_width, ui_shadow_height)) {
             ui_shadow_width = Overscan::Inner(image->info.size.width);
             ui_shadow_height = Overscan::Inner(image->info.size.height);
         }

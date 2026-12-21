@@ -355,6 +355,9 @@ static bool Compose(const Instance& instance, vk::CommandBuffer cmdbuf, vk::Imag
     cmdbuf.dispatch((ui_w + 7) / 8, (ui_h + 7) / 8, 1);
     barrier(g.work, vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eTransferRead,
             vk::ImageLayout::eGeneral, vk::ImageLayout::eTransferSrcOptimal);
+    if (!dst) {
+        return true; // the shown image stays in g.work (transfer source): SOTC_SHOT_HUDLESS
+    }
     const vk::ImageBlit out{
         .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
         .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
@@ -1289,6 +1292,25 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                 draw_scheduler.DeferPriorityOperation(
                     [readback] { SavePendingScreenshot(*readback); });
             }
+            // sotc (#480, #533): Overscan: a third screenshot of this same frame, as the window
+            // shows it (the centre with the UI over it): checking the framing against the whole
+            // HUD-less frame above without a second run (test only, SOTC_SHOT_HUDLESS).
+            if (frame->overscan_ui &&
+                OverscanCompose::Compose(instance, cmdbuf, hudless.image, vk::ImageLayout::eGeneral,
+                                         static_cast<s32>(frame->width),
+                                         static_cast<s32>(frame->height), frame->overscan_ui,
+                                         frame->overscan_ui_width, frame->overscan_ui_height,
+                                         vk::Image{}, vk::Rect2D{})) {
+                auto readback = std::make_shared<ScreenshotReadback>(
+                    instance, ScreenshotKind::WithOverlays,
+                    BuildScreenshotPaths(ScreenshotKind::WithOverlays, 1),
+                    frame->overscan_ui_width, frame->overscan_ui_height,
+                    vk::Format::eR8G8B8A8Unorm, false);
+                CopyImageToReadback(cmdbuf, OverscanCompose::g.work,
+                                    vk::ImageLayout::eTransferSrcOptimal, *readback);
+                draw_scheduler.DeferPriorityOperation(
+                    [readback] { SavePendingScreenshot(*readback); });
+            }
         }
     }
 
@@ -1569,6 +1591,17 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                     vk::Offset3D{rect.offset.x + static_cast<s32>(rect.extent.width),
                                  rect.offset.y + static_cast<s32>(rect.extent.height), 1}},
             };
+            if (Overscan::Active()) { // sotc: Overscan: what the real frames got, per 300
+                static u32 n = 0, with_hudless = 0, with_ui = 0;
+                with_hudless += frame->hudless != nullptr;
+                with_ui += frame->overscan_ui ? 1 : 0;
+                if (++n == 300) {
+                    std::fprintf(stderr, "SOTC OVERSCAN: 300 real frames, %u with the HUD-less frame, "
+                                         "%u with the UI layer (frame %ux%u)\n",
+                                 with_hudless, with_ui, frame->width, frame->height);
+                    n = with_hudless = with_ui = 0;
+                }
+            }
             if (!frame->overscan_ui || !frame->hudless ||
                 !OverscanCompose::Compose(instance, cmdbuf, frame->hudless->image,
                                           vk::ImageLayout::eGeneral,

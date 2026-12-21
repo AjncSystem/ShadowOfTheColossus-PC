@@ -226,7 +226,7 @@ APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), '
                 'auto_setup': True, 'dlc_dir': '', 'framegen': 'off', 'fg_hudless': True, 'fg_mult': '2',
                 'dlss_mode': 'quality', 'dlss_sharpen': '0', 'dlss_ui_sharpen': '3', 'dlss_sky_sharpen': '2',
                 'dlss_compare': False, 'hdr_sdr': False,
-                'check_updates': True, 'skip_version': '', 'play_mode': 'custom', 'exit_backup': True, 'news_seen': '', 'expert_view': False, 'windows_title_bar': False, 'game_monitor': '', 'minimize_to_tray': False}
+                'check_updates': True, 'skip_version': '', 'play_mode': 'custom', 'exit_backup': True, 'news_seen': '', 'expert_view': False, 'windows_title_bar': False, 'game_monitor': '', 'minimize_to_tray': False, 'display_hz': 'auto'}
 # sotc: improvements that changed a default, by the version that changed it. Settings saved by an
 # older launcher get them once when this one first loads them (load_settings). Every release that
 # changes a default for the better adds its entry here.
@@ -434,6 +434,10 @@ BUTTON_ICONS = [('ps', ('PlayStation (do jogo)', 'PlayStation (the game\'s)')),
 FPS_MODES = [('30', ('30 FPS (como no PS4)', '30 FPS (as on PS4)')),
              ('60', ('60 FPS (modo 60 do jogo)', "60 FPS (the game's 60 FPS mode)")),
              ('unlimited', ('Ilimitado (acima de 60; física instável)', 'Unlimited (above 60; unstable physics)'))]
+# sotc (#549): the monitor's refresh for the frame pacing: Automatic (the monitor the game opens on,
+# read at Play) or a rate chosen by hand when the detection is wrong (SOTC_DISPLAY_HZ).
+DISPLAY_HZ = [('auto', ('Automático', 'Automatic'))] + [
+    (v, (v.replace('.', ',') + ' Hz', v + ' Hz')) for v in ('59.94', '60', '70.07', '75', '120', '144', '165', '240')]
 # Texture level (#235): off (the game's 256x256 mips), high (fine mips streamed, coarser while the
 # game's page pool is low) or maximum (always fine; may close in very wide views in PS4 Pro mode).
 TEXTURES = [('off', ('Desligada', 'Off')),
@@ -979,6 +983,28 @@ def monitor_refresh_hz(device=None):
     return (hz + 1) * 1000 / 1001 if (hz + 1) % 6 == 0 and hz >= 23 else float(hz)
 
 
+def display_hz_used(choice, detected):
+    """sotc (#549): the refresh the game paces on: the chosen one, else the detected one (or None)."""
+    try:
+        return float(choice) if choice and choice != 'auto' else detected
+    except ValueError:
+        return detected
+
+
+def refresh_line(choice, detected):
+    """sotc (#549): the launcher's line: the refresh used, detected or chosen, and a warning when a
+    chosen one is more than 1% off what the monitor reports."""
+    hz = display_hz_used(choice, detected)
+    if not hz:
+        return ''
+    chosen = choice and choice != 'auto'
+    line = refresh_note(hz) + ' ' + (_('(escolhida)', '(chosen)') if chosen else _('(detectada)', '(detected)'))
+    if chosen and detected and abs(hz - detected) > 0.01 * detected:
+        shown = '{:.2f}'.format(detected).rstrip('0').rstrip('.').replace('.', _(',', '.'))
+        line += ' ' + _('— atenção: o monitor informa {} Hz.', '— note: the monitor reports {} Hz.').format(shown)
+    return line
+
+
 def refresh_note(hz):
     """sotc (#549): the launcher's line on the game monitor's refresh and the 30 / 60 FPS pacing."""
     if not hz:
@@ -1052,6 +1078,9 @@ def game_environment(s):
     if fps_mode == '60' and s.get('fps_dynamic', True):
         env.setdefault('SOTC_FPS_DYNAMIC', dynamic_fps_step(screen_refresh_hz()))
     env['BB_VBLANK_HZ'] = '120'
+    # sotc (#549): a monitor refresh chosen by hand for the frame pacing (videoout driver.cpp).
+    if str(s.get('display_hz') or 'auto') != 'auto':
+        env['SOTC_DISPLAY_HZ'] = str(s['display_hz'])
     env['BB_FULLSCREEN'] = '1' if s['fullscreen'] else '0'
     # The monitor the game window opens on (window.cpp): the centre of the chosen one, found again now
     # (the monitors may have moved since it was chosen).
@@ -1913,7 +1942,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         chosen = self.app.get('game_monitor') or None
         if chosen and not any(m[0] == chosen for m in monitors()):
             chosen = None
-        self.refresh_hint.configure(text=refresh_note(monitor_refresh_hz(chosen)))
+        self.refresh_hint.configure(text=refresh_line(self.var('display_hz').get(), monitor_refresh_hz(chosen)))
 
     def show_play_mode_hint(self):
         self.play_mode_hint.configure(text=_(*PLAY_MODE_HINTS.get(self.var('play_mode').get(), ('', ''))))
@@ -2066,7 +2095,13 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                    'screens. Above 60 the physics of some colossi break (the 5th flies into the sky): use 60 or frame '
                    'generation. In game, F7 turns the 30 FPS '
                    'cap on and off at any time.'))
-        if IS_WINDOWS:
+        self.row(f, _('Frequência do monitor', 'Monitor refresh'), self.choice(f, 'display_hz', DISPLAY_HZ),
+                 _('O ritmo dos quadros segue a frequência real da tela. Automático: a do monitor do jogo, lida '
+                   'ao clicar em Jogar. Escolha um valor só se a detecção errar. Não muda a frequência do Windows.',
+                   "The frame pacing follows the screen's real refresh. Automatic: the game monitor's, read when "
+                   "you press Play. Pick a value only if the detection is wrong. Windows' refresh is not changed."))
+        self.var('display_hz').trace_add('write', lambda *_a: self.show_refresh_hint())
+        if True:
             # sotc (#549): the game monitor's refresh and how 30 FPS fits it.
             self.refresh_hint = ttk.Label(f, text='', style='Muted.TLabel', wraplength=self.px(520),
                                           justify='left')

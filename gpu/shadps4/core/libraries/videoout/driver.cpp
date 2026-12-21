@@ -162,9 +162,26 @@ static double QueryAnchorMs(double period_ms) {
 }
 #endif
 
+// sotc (#549): SOTC_DISPLAY_HZ=<rate> (the launcher's "Monitor refresh" when not Automatic): the
+// rate to pace on instead of the detected one; 0 when unset or out of 20-500.
+static double ForcedHz() {
+    static const double hz = [] {
+        const char* v = std::getenv("SOTC_DISPLAY_HZ");
+        const double n = v ? std::strtod(v, nullptr) : 0.0;
+        return n >= 20.0 && n <= 500.0 ? n : 0.0;
+    }();
+    return hz;
+}
+
 // Every second: the window's monitor and its refresh; a line in the log when they change.
 static void StartWatcher() {
-#ifdef _WIN32
+#ifndef _WIN32
+    // Elsewhere only a chosen rate paces (no phase: a grid of the pacer's own at that rate).
+    if (const double forced = ForcedHz(); forced > 0.0) {
+        g_period_ps.store(u64(1e12 / forced), std::memory_order_relaxed);
+        std::fprintf(stderr, "SOTC DISPLAY: %.3f Hz chosen (SOTC_DISPLAY_HZ)\n", forced);
+    }
+#else
     static std::once_flag once;
     std::call_once(once, [] {
         std::thread([] {
@@ -175,7 +192,21 @@ static void StartWatcher() {
                 HWND hwnd = static_cast<HWND>(::g_sotc_game_hwnd.load(std::memory_order_relaxed));
                 double hz = 0.0;
                 std::wstring name;
-                if (hwnd && QueryMonitor(hwnd, hz, name)) {
+                const double forced = ForcedHz();
+                bool found = hwnd && QueryMonitor(hwnd, hz, name);
+                if (forced > 0.0) {
+                    if (found && std::abs(forced - hz) > 0.01 * hz && std::abs(forced - last_hz) > 0.001) {
+                        std::fprintf(stderr,
+                                     "SOTC DISPLAY: %.3f Hz chosen, the monitor reports %.3f Hz\n",
+                                     forced, hz);
+                    }
+                    if (!found) {
+                        name = L"(chosen)";
+                    }
+                    hz = forced;
+                    found = true;
+                }
+                if (found) {
                     const double period_ms = 1000.0 / hz;
                     g_period_ps.store(u64(period_ms * 1e9), std::memory_order_relaxed);
                     g_anchor_ms.store(QueryAnchorMs(period_ms), std::memory_order_relaxed);
@@ -190,8 +221,8 @@ static void StartWatcher() {
                         if (even30) {
                             std::fprintf(stderr,
                                          "SOTC DISPLAY: monitor %s, %.3f Hz, pacing 30 FPS = %.0f "
-                                         "refreshes%s\n",
-                                         utf8, hz, std::round(r30),
+                                         "refreshes%s%s\n",
+                                         utf8, hz, std::round(r30), forced > 0.0 ? " (chosen)" : "",
                                          Enabled() ? "" : " (SOTC_DISPLAY_PACING=0: not used)");
                         } else {
                             std::fprintf(stderr,

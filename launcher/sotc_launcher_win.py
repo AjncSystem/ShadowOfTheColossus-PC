@@ -2131,7 +2131,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.var('display_hz').trace_add('write', lambda *_a: self.show_refresh_hint())
         if True:
             # sotc (#549): the game monitor's refresh and how 30 FPS fits it.
-            self.refresh_hint = ttk.Label(f, text='', style='Muted.TLabel', wraplength=self.px(520),
+            self.refresh_hint = self.ttk.Label(f, text='', style='Muted.TLabel', wraplength=self.px(520),
                                           justify='left')
             self.refresh_hint.grid(row=self.next_row(f), column=0, columnspan=2, sticky='w', pady=(0, 2))
             self.show_refresh_hint()
@@ -2188,7 +2188,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                    'than the output the window fits the screen and fullscreen uses the whole monitor.'))
         self.row(f, _('Upscaler', 'Upscaler'), self.choice(f, 'upscaler', UPSCALERS),
                  _('FSR 1 amplia com bordas nítidas (quando o jogo renderiza menor que a saída).', 'FSR 1 upscales with sharp edges (when the game renders smaller than the output).'))
-        self.pro_upscaler_hint = ttk.Label(f, text='', style='Muted.TLabel', wraplength=self.px(420),
+        self.pro_upscaler_hint = self.ttk.Label(f, text='', style='Muted.TLabel', wraplength=self.px(420),
                                            justify='left')
         self.pro_upscaler_hint.grid(row=self.next_row(f), column=0, columnspan=2, sticky='w', pady=(0, 2))
         for key in ('upscaler', 'neo', 'output_res', 'dlss_mode'):

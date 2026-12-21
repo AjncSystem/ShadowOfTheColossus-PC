@@ -55,6 +55,12 @@ MODES = {
         (0x004d928d, bytes.fromhex('b900800000'), bytes.fromhex('b900000200')),
         # the weed blades (80 bytes): 0x24000
         (0x004d9311, bytes.fromhex('b900400200'), bytes.fromhex('b900000900')),
+        # the companion 0x8000 batch limits (#548): the CullBatches output / PrepPlacementArgs
+        # input buffer (16 bytes) and the maxBatches the two CullBatches paths write into its
+        # constant buffer
+        (0x004d9261, bytes.fromhex('b900800000'), bytes.fromhex('b900000200')),
+        (0x004da41a, bytes.fromhex('c785e0f8ffff00800000'), bytes.fromhex('c785e0f8ffff00000200')),
+        (0x004ddfef, bytes.fromhex('c785e0f8ffff00800000'), bytes.fromhex('c785e0f8ffff00000200')),
     ],
     # The engine's own 60 FPS target, the one of the PS4 Pro Performance mode: TargetFramesPerSeconds
     # 1 (60 FPS) where the game sets 2 (30 FPS), i.e. the graphics mode code on a PS4 (0x70a6d0) and

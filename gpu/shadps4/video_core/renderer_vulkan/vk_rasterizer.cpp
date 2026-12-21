@@ -3029,17 +3029,48 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 
 // sotc: the two grass compute shaders (grass blades; taller weeds). Their flatbufs hold the blade
 // height scale and 7 view distances that thin the grass out in bands.
+// The flatbuf also holds the camera position and the 7 cull planes of the passes (xyz normal, w;
+// a point is inside where dot(n, p) + w >= 0): left, right, bottom, top, near, then two far planes
+// (10 m and 36 m ahead in the game's grass views). Those far planes are the hard cut where the
+// tufts stop being made (#548): the distance slider moves them out too.
 struct Vegetation {
     u64 hash;
     u32 height_dword;
     u32 bands_dword;
+    u32 camera_dword;
+    u32 planes_dword;
 };
-constexpr std::array<Vegetation, 2> kVegetation{{{0xfeaef49e, 32, 53}, {0x287f5d44, 30, 35}}};
+constexpr std::array<Vegetation, 2> kVegetation{
+    {{0xfeaef49e, 32, 53, 24, 83}, {0x287f5d44, 30, 35, 22, 65}}};
+constexpr u32 kVegetationFarPlanes[] = {5, 6};
 constexpr u32 kVegetationBands = 7;
 // sotc: the grass patch compute picks each patch's blade LOD from floor(k * ln(scale * size / area));
 // a smaller scale gives the patches near the camera their full blade count sooner.
 constexpr u64 kGrassPatchHash = 0x6172cbb0;
 constexpr u32 kGrassPatchLodDword = 30;
+// sotc: its camera, cull planes (as above) and the distance past which no patch is made (#548).
+constexpr u32 kGrassPatchCameraDword = 22;
+constexpr u32 kGrassPatchPlanesDword = 67;
+constexpr u32 kGrassPatchMaxDistDword = 56;
+
+// sotc: moves a far cull plane of a grass flatbuf so that its distance from the camera is m times
+// (SOTC_GRASS distance; 1: untouched). #548
+static void ScaleGrassFarPlanes(u32* flat, size_t size, u32 camera, u32 planes, float m) {
+    if (m == 1.f || camera + 3 > size) {
+        return;
+    }
+    const auto f = [&](u32 i) { return std::bit_cast<float>(flat[i]); };
+    for (const u32 j : kVegetationFarPlanes) {
+        const u32 p = planes + j * 4;
+        if (p + 4 > size) {
+            return;
+        }
+        const float dist = f(p) * f(camera) + f(p + 1) * f(camera + 1) + f(p + 2) * f(camera + 2) + f(p + 3);
+        if (dist > 0.f) {
+            flat[p + 3] = std::bit_cast<u32>(f(p + 3) + (m - 1.f) * dist);
+        }
+    }
+}
 
 // SOTC_GRASS="<grass distance> <grass height> <weed distance> <weed height> <patch LOD scale>"
 // multipliers (launcher); the in-game menu overrides them live (SotcLive::grass).
@@ -4668,6 +4699,47 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                     }
                 }
                 const auto veg_scales = VegetationScales();
+                // sotc: SOTC_GRASS_CULL=0: the hard cut stays at the PS4 distance (before #548).
+                static const bool grass_cull_follows = [] {
+                    const char* v = std::getenv("SOTC_GRASS_CULL");
+                    return !v || v[0] != '0';
+                }();
+                // sotc: SOTC_GRASS_DUMP=1: the flatbuf of the grass shaders (twice each, 20 s
+                // apart) as floats, and the first 64 dwords of their other buffers (#548).
+                static const bool grass_dump = std::getenv("SOTC_GRASS_DUMP") != nullptr;
+                if (grass_dump && (stage.pgm_hash == kVegetation[0].hash ||
+                                   stage.pgm_hash == kVegetation[1].hash ||
+                                   stage.pgm_hash == kGrassPatchHash)) {
+                    static std::unordered_map<u64, std::pair<int, std::chrono::steady_clock::time_point>>
+                        dumped;
+                    auto& [times, last] = dumped[stage.pgm_hash];
+                    const auto now = std::chrono::steady_clock::now();
+                    if (times < 2 && (times == 0 || now - last > std::chrono::seconds(20))) {
+                        ++times;
+                        last = now;
+                        std::string line = fmt::format("SOTC GRASS DUMP {:#x} flat", stage.pgm_hash);
+                        for (size_t i = 0; i < stage.FlatBuf().size(); ++i) {
+                            line += fmt::format(" {}:{:g}", i, std::bit_cast<float>(flat[i]));
+                        }
+                        std::fprintf(stderr, "%s\n", line.c_str());
+                        int bi = 0;
+                        for (const auto& d : stage.buffers) {
+                            if (d.IsSpecial()) {
+                                continue;
+                            }
+                            const auto sharp = d.GetSharp(stage);
+                            u32 first[64]{};
+                            memory->TryReadBacking(sharp.base_address, first, sizeof(first));
+                            std::string b = fmt::format("SOTC GRASS DUMP {:#x} buf{} {:#x}+{:#x} w{}",
+                                                        stage.pgm_hash, bi++, sharp.base_address,
+                                                        sharp.GetSize(), int(d.is_written));
+                            for (u32 x : first) {
+                                b += fmt::format(" {:g}", std::bit_cast<float>(x));
+                            }
+                            std::fprintf(stderr, "%s\n", b.c_str());
+                        }
+                    }
+                }
                 for (size_t v = 0; v < kVegetation.size(); ++v) {
                     const auto& veg = kVegetation[v];
                     const float dist = veg_scales[v * 2], height = veg_scales[v * 2 + 1];
@@ -4684,15 +4756,25 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                     for (u32 i = 0; i < kVegetationBands; ++i) {
                         scale(veg.bands_dword + i, dist);
                     }
+                    if (grass_cull_follows) {
+                        ScaleGrassFarPlanes(veg_flat.data(), veg_flat.size(), veg.camera_dword,
+                                            veg.planes_dword, dist);
+                    }
                     flat = veg_flat.data();
                 }
-                if (const float lod = veg_scales[4]; stage.pgm_hash == kGrassPatchHash &&
-                                                             lod != 1.f &&
-                                                             stage.FlatBuf().size() > kGrassPatchLodDword) {
+                // The patch pass serves both: the larger of the two distances.
+                const float patch_dist = grass_cull_follows ? std::max(veg_scales[0], veg_scales[2]) : 1.f;
+                if (const float lod = veg_scales[4];
+                    stage.pgm_hash == kGrassPatchHash && (lod != 1.f || patch_dist != 1.f) &&
+                    stage.FlatBuf().size() > kGrassPatchPlanesDword + 7 * 4) {
                     static std::vector<u32> patch_flat;
                     patch_flat.assign(flat, flat + stage.FlatBuf().size());
                     patch_flat[kGrassPatchLodDword] =
                         std::bit_cast<u32>(std::bit_cast<float>(patch_flat[kGrassPatchLodDword]) * lod);
+                    patch_flat[kGrassPatchMaxDistDword] = std::bit_cast<u32>(
+                        std::bit_cast<float>(patch_flat[kGrassPatchMaxDistDword]) * patch_dist);
+                    ScaleGrassFarPlanes(patch_flat.data(), patch_flat.size(), kGrassPatchCameraDword,
+                                        kGrassPatchPlanesDword, patch_dist);
                     flat = patch_flat.data();
                 }
                 if (stage.pgm_hash == kHdrCompositeHash &&

@@ -759,10 +759,12 @@ void VideoOutDriver::Flip(const Request& req) {
                            static_cast<unsigned long long>(SotcStats::image_count.load(std::memory_order_relaxed)));
             const u64 skipped_cpu = SotcStats::rb_hot_cpu_skipped.exchange(0, std::memory_order_relaxed);
             const u64 skipped_late = SotcStats::rb_hot_late_skipped.exchange(0, std::memory_order_relaxed);
-            if (skipped_cpu || skipped_late) {
-                std::fprintf(stderr, "SOTC RBHOT skipped: %llu KB at gather, %llu KB at apply\n",
+            const u64 skipped_alias = SotcStats::rb_hot_alias_skipped.exchange(0, std::memory_order_relaxed);
+            if (skipped_cpu || skipped_late || skipped_alias) {
+                std::fprintf(stderr, "SOTC RBHOT skipped: %llu KB at gather, %llu KB at apply, %llu KB aliased\n",
                              static_cast<unsigned long long>(skipped_cpu >> 10),
-                             static_cast<unsigned long long>(skipped_late >> 10));
+                             static_cast<unsigned long long>(skipped_late >> 10),
+                             static_cast<unsigned long long>(skipped_alias >> 10));
             }
             if (const u64 skipped = skipped_cpu + skipped_late) {
                 SotcEvent::Log("MEMORY",

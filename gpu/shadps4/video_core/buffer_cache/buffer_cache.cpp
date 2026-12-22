@@ -42,7 +42,23 @@ extern "C" uintptr_t runtime_sotc_heap_table(void);
 
 #include <vk_mem_alloc.h>
 
+extern "C" uintptr_t runtime_memory_alias_of(uintptr_t address);
+
 namespace VideoCore {
+
+// sotc (#551): a page whose physical memory is also mapped at a second guest address (the page
+// pool handing it to another block before the old one is released) gets no hot readback data.
+// The guest may write it through the other address, and once that address is writable those
+// writes never set the CPU bit here, so the page-by-page check below could not see them: the
+// hot copy then put stale GPU bytes over the new block (heap links and object pointers holding
+// vertex floats near the 6th colossus). SOTC_RB_HOT_ALIAS=0 turns this check off.
+static bool HotPageAliased(VAddr page) {
+    static const bool on = [] {
+        const char* v = std::getenv("SOTC_RB_HOT_ALIAS");
+        return !v || v[0] != '0';
+    }();
+    return on && runtime_memory_alias_of(page) != 0;
+}
 
 static constexpr size_t GDS_BUFFER_SIZE = 64_KB;
 static constexpr size_t STREAM_BUFFER_SIZE = 128_MB;
@@ -1446,6 +1462,10 @@ u64 BufferCache::GatherDownloads(const Buffer* arena, VAddr device_addr, u64 siz
                         flush_run(page);
                         run_start = next;
                         SotcStats::rb_hot_cpu_skipped.fetch_add(next - page, std::memory_order_relaxed);
+                    } else if (HotPageAliased(page)) {
+                        flush_run(page);
+                        run_start = next;
+                        SotcStats::rb_hot_alias_skipped.fetch_add(next - page, std::memory_order_relaxed);
                     }
                     page = next;
                 }
@@ -1744,10 +1764,30 @@ void BufferCache::ApplyDownloads(std::span<const ReadbackItem> pending, const u8
                     write(start, size);
                     return;
                 }
-                const u64 skipped = memory_tracker->WriteUnlessCpuModified(start, size, write);
-                if (skipped) {
-                    SotcStats::rb_hot_late_skipped.fetch_add(skipped, std::memory_order_relaxed);
+                // sotc (#551): pages mapped at a second address since the gather are left out too.
+                VAddr run = start;
+                const VAddr end = start + size;
+                const auto write_run = [&](VAddr run_end) {
+                    if (run_end > run) {
+                        const u64 skipped =
+                            memory_tracker->WriteUnlessCpuModified(run, run_end - run, write);
+                        if (skipped) {
+                            SotcStats::rb_hot_late_skipped.fetch_add(skipped,
+                                                                     std::memory_order_relaxed);
+                        }
+                    }
+                };
+                for (VAddr page = start; page < end;) {
+                    const VAddr next = std::min<VAddr>(Common::AlignDown(page, 4_KB) + 4_KB, end);
+                    if (HotPageAliased(page)) {
+                        write_run(page);
+                        run = next;
+                        SotcStats::rb_hot_alias_skipped.fetch_add(next - page,
+                                                                  std::memory_order_relaxed);
+                    }
+                    page = next;
                 }
+                write_run(end);
             };
             write_pages(dst_addr, copy.size, [&](VAddr part_addr, u64 part_size) {
             ForEachNonStackRange(part_addr, part_size, [&](VAddr addr, u64 size) {

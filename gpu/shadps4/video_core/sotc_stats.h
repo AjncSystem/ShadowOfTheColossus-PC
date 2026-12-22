@@ -93,6 +93,8 @@ inline std::atomic<uint64_t> rb_hot_cpu_skipped{0};
 inline std::atomic<uint64_t> rb_group_readbacks{0}, rb_group_regions{0}, rb_group_bytes{0};
 /// sotc: bytes of hot readbacks not applied because the guest wrote them during the GPU wait.
 inline std::atomic<uint64_t> rb_hot_late_skipped{0};
+/// sotc (#551): hot readback bytes left out because the page is mapped at a second address.
+inline std::atomic<uint64_t> rb_hot_alias_skipped{0};
 inline std::atomic<uint64_t> readbacks{0};    ///< BufferCache::DownloadMemory calls
 inline std::atomic<uint64_t> readback_ns{0};  ///< time spent in them (copy and wait)
 inline std::atomic<uint64_t> watch_addr{0};     ///< SOTC_CS_WATCH: GPU writes to report

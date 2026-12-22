@@ -218,7 +218,7 @@ def windows_language():
 APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), 'sys_modules': '', 'sound_firmware': False, 'audio_channels': 'auto', 'audio_lfe': True, 'audio_device': '',
                 'user_dir': '', 'af16': True, 'textures': 'high', 'hdr': False, 'window_icon_file': '', 'fps60': False, 'fps_mode': '30', 'fps_dynamic': False, 'button_icons': 'ps', 'fullscreen': False,
                 'present_mode': 'Mailbox', 'language': '', 'player_name': '', 'show_fps': False,
-                'readbacks': '', 'extra_env': '', 'debug_menu': False, 'debug_watch': False, 'rb_hot': True, 'skip_logos': True, 'skip_film': False, 'close_on_play': False, 'gamepad': '', 'rumble': True,
+                'readbacks': '', 'extra_env': '', 'debug_menu': False, 'debug_watch': False, 'rb_hot': False, 'skip_logos': True, 'skip_film': False, 'close_on_play': False, 'gamepad': '', 'rumble': True,
                 'output_res': '1920x1080', 'upscaler': 'fsr1', 'sharpness': '250', 'enhance': '0', 'mouse': True,
                 'mouse_sens': '1.0', 'mouse_invert': False, 'neo': False, 'fx_vignette': True,
                 'fx_fog': True, 'fx_ssao': True, 'fx_motionblur': False, 'engine_cvars': '', 'perf_culling': True,
@@ -231,6 +231,10 @@ APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), '
 # older launcher get them once when this one first loads them (load_settings). Every release that
 # changes a default for the better adds its entry here.
 DEFAULT_UPGRADES = [
+    # Fast GPU readbacks off again for everyone (#551): with them the game closed near the 6th
+    # colossus (2 of 2 runs), without them 0 of 2 (42 loads). Temporary until the per-page check
+    # is fixed; the option stays.
+    ('0.81.1', {'rb_hot': False}),
     # The frame rate is exactly what the FPS setting says (30, 60, unlimited), F7 too: dynamic FPS
     # (60 lowered to 48 at 144 Hz) off for everyone; it stays an option.
     ('0.81', {'fps_dynamic': False}),
@@ -1314,7 +1318,7 @@ def game_environment(s):
     env['SOTC_MOUSE_INVERT'] = '1' if s.get('mouse_invert') else '0'
     # Hot readbacks (buffer_cache.cpp GatherDownloads): ~25% more FPS at the Shrine. On by default
     # (in upstream too since 0.72): the late check and per-page region locks keep them off reused memory.
-    env['SOTC_RB_HOT'] = '1' if s.get('rb_hot', True) else '0'
+    env['SOTC_RB_HOT'] = '1' if s.get('rb_hot', False) else '0'
     # Bluepoint's debug menu (+RetailBuild=0 served by the port; the game files are not touched).
     if s.get('debug_menu'):
         env['SOTC_DEBUG_MENU'] = '1'

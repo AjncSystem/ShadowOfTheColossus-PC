@@ -1,10 +1,10 @@
 # Changelog
 
-## 0.81.1 — (não lançada)
-- 🛡️ **Solução temporária: "Leituras rápidas da GPU" desligadas por padrão** (#551): com elas ligadas, o jogo fechava perto do 6º colosso, depois de vencer 5 (2 quedas em 2 partidas no teste; sem elas, nenhuma em 2 partidas e 42 carregamentos). O port copiava dados da GPU para memória que o jogo já tinha reaproveitado. Vale também para quem atualiza. **É temporário**: elas voltam ligadas quando a checagem que deveria impedir essa cópia for corrigida. A opção continua no lançador e `SOTC_RB_HOT=1` religa; no Santuário elas davam mais FPS.
+## 0.81.1 — 2026-12-22
+- 🛡️ **Solução temporária: "Leituras rápidas da GPU" desligadas por padrão** (#551): com elas ligadas, o jogo fechava perto do 6º colosso, depois de vencer 5 (2 quedas em 2 partidas no teste; sem elas, nenhuma em 2 partidas e 42 carregamentos). O port copiava dados da GPU para memória que o jogo já tinha reaproveitado. Vale também para quem atualiza. **É temporário**: elas voltam ligadas quando a checagem que deveria impedir essa cópia for corrigida. A opção continua no lançador e `SOTC_RB_HOT=1` religa; no teste não houve perda de FPS (65,4 com e sem).
 
 ### English
-- 🛡️ **Temporary fix: "Fast GPU readbacks" off by default** (#551): with them on, the game closed near the 6th colossus after beating 5 (2 crashes in 2 test runs; without them none in 2 runs and 42 loads). The port copied GPU data into memory the game had already reused. Also applies to updated settings. **This is temporary**: they come back on once the check meant to stop that copy is fixed. The launcher option stays and `SOTC_RB_HOT=1` turns them back on; they gave more FPS in the Shrine.
+- 🛡️ **Temporary fix: "Fast GPU readbacks" off by default** (#551): with them on, the game closed near the 6th colossus after beating 5 (2 crashes in 2 test runs; without them none in 2 runs and 42 loads). The port copied GPU data into memory the game had already reused. Also applies to updated settings. **This is temporary**: they come back on once the check meant to stop that copy is fixed. The launcher option stays and `SOTC_RB_HOT=1` turns them back on; the test showed no FPS loss (65.4 with and without).
 
 ## 0.81 — 2026-12-21
 - 🎞️ **30 FPS liso com V-Sync** (#549, #530): o ritmo dos quadros agora segue a frequência real do monitor (59,94, 60, 70, 75, 120, 144 Hz…), em vez de um relógio fixo de 60 Hz. Antes, a 30 FPS o jogo ficava liso por 10–20 s e de repente engasgava, sem cair o FPS. Em 70 e 75 Hz o 30 FPS nunca é 100% liso (a conta não fecha), mas fica estável. `SOTC_DISPLAY_PACING=0` volta ao antigo.

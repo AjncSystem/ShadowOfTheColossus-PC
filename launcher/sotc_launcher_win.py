@@ -504,7 +504,7 @@ PRESENT_MODES = [('Mailbox', ('Mailbox (baixa latência, sem cortes)', 'Mailbox 
                  ('Immediate', ('Immediate (pode cortar a imagem)', 'Immediate (tearing)'))]
 # System language (BB_LANGUAGE, PS4 ids); '' keeps the game's own choice.
 LANGUAGES = [('', ('Automático (o do jogo)', 'Automatic (the game\'s)')),
-             ('7', ('Português (Portugal)', 'Portuguese (Portugal)')), ('15', ('Português (Brasil)', 'Portuguese (Brazil)')),
+             ('7', ('Português (Portugal)', 'Portuguese (Portugal)')), ('17', ('Português (Brasil)', 'Portuguese (Brazil)')),
              ('1', ('Inglês', 'English')), ('3', ('Espanhol', 'Spanish')), ('2', ('Francês', 'French')),
              ('4', ('Alemão', 'German')), ('5', ('Italiano', 'Italian')), ('0', ('Japonês', 'Japanese'))]
 READBACKS = [('', ('Precisas (padrão; o jogo precisa)', 'Precise (default; the game needs them)')),
@@ -868,6 +868,8 @@ def load_settings():
     if not saved:
         saved = ini_settings()
     settings = {**APP_DEFAULTS, **saved}
+    if settings.get('language') == '15':  # sent as Portuguese (Brazil) up to 0.81.1; the PS4's 15 is Norwegian
+        settings['language'] = '17'
     if 'fps_mode' not in saved:  # before the choice: the "uncapped FPS" box
         settings['fps_mode'] = '60' if saved.get('fps60') else '30'
     if 'textures' not in saved:  # before the levels: the "high quality textures" box
@@ -1127,9 +1129,9 @@ def game_environment(s):
         # The engine cvar skipSplash=1: no opening logos and autosave notice (tabnul, AjncSystem #185).
         cvars.append('skipSplash=1')
     if s.get('skip_film'):
-        # +nointro: the engine's developer switch (it also sets it when a button is held at start):
-        # no intro film and no title screen, the game goes straight in (user, 26 Oct).
-        cvars.append('nointro')
+        # The port presses X itself up to Continue (src/runtime_pad.c). Not +nointro: that starts the
+        # game without reading the profile or the save (wrong progress and subtitles, user, 23 Dec).
+        env['SOTC_AUTO_CONTINUE'] = '1'
     cvars += str(s.get('engine_cvars', '')).split()
     # Tools (tools/sotc_route.py --boss) add cvars for one run without editing the settings.
     cvars += os.environ.get('SOTC_EXTRA_CVARS', '').split()
@@ -2597,12 +2599,12 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.check(f, 'skip_logos', _('Pular os logotipos de abertura', 'Skip the opening logos'),
                    _('Sem os logotipos (Sony, Japan Studio, Bluepoint) e o aviso de salvamento automático.',
                      'No logos (Sony, Japan Studio, Bluepoint) and no autosave notice.'))
-        self.check(f, 'skip_film', _('Ir direto para o jogo (pula o filme e a tela Start)',
-                                     'Straight into the game (skips the film and the Start screen)'),
-                   _('A chave de desenvolvedor do jogo (+nointro): sem o filme e sem a tela de título. Para só '
-                     'pular o filme e parar na tela Start, deixe desligada e aperte um botão durante o filme.',
-                     "The game's developer switch (+nointro): no film and no title screen. To skip only the film "
-                     'and stop at the Start screen, leave it off and press a button during the film.'))
+        self.check(f, 'skip_film', _('Ir direto para o save (pula o filme e o menu)',
+                                     'Straight into the save (skips the film and the menu)'),
+                   _('O port passa sozinho pelo filme e pelo menu e escolhe Continuar, com o seu save e o idioma da '
+                     'legenda. Aperte qualquer botão para assumir. Sem nenhum save, o menu aparece normalmente.',
+                     'The port goes through the film and the menu by itself and picks Continue, with your save '
+                     'and subtitle language. Press any button to take over. Without a save the menu shows as usual.'))
         self.section(f, _('Diagnóstico', 'Diagnostics'))
         self.check(f, 'debug_watch', _('Vigia da memória de texturas', 'Texture memory watch'),
                    _('Anota em user/events.log quando o jogo reaproveita memória de texturas ainda em uso. '

@@ -213,7 +213,7 @@ static void check_game_files(void) {
     remove(path);
     snprintf(path, sizeof(path), "%s/trophies/CUSA00000.txt", user_dir);
     remove(path);
-    setenv("BB_LANGUAGE", "15", 1); /* Portuguese (Brazil) */
+    setenv("BB_LANGUAGE", "17", 1); /* Portuguese (Brazil) */
     reset_state();
     runtime_trophy_refresh();
     assert(def_count == 3);
@@ -254,7 +254,7 @@ static void check_game_files(void) {
     remove(path);
     remove(shipped);
     setenv("SOTC_TROPHY_GUIDE", "packaging/sotc/trophy_guide.csv", 1);
-    setenv("BB_LANGUAGE", "15", 1); /* the game's language does not pick the guide's */
+    setenv("BB_LANGUAGE", "17", 1); /* the game's language does not pick the guide's */
     reset_state();
     runtime_trophy_refresh();
     assert(def_count == 38 && list_rows == 38);

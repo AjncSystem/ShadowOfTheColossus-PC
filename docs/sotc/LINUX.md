@@ -66,7 +66,7 @@ SOTC_CVARS=doIndexBufferCulling=0 doSunShadowIndexBufferCulling=0 fog_enable=0
 
 | Opção / Option | Valor / Value |
 |---|---|
-| `BB_LANGUAGE` | `15` pt-BR, `7` pt-PT, `1` inglês / English (padrão / default), `3` es, `2` fr, `4` de, `5` it, `0` ja |
+| `BB_LANGUAGE` | `17` pt-BR, `7` pt-PT, `1` inglês / English (padrão / default), `3` es, `2` fr, `4` de, `5` it, `0` ja |
 | `BB_USER_NAME` | nome do jogador / player name |
 | `BB_GAMEPAD` | parte do nome do controle / part of the controller's name |
 | `SOTC_MOUSE`, `SOTC_MOUSE_SENS`, `SOTC_MOUSE_INVERT` | câmera no mouse / mouse camera: `0` desliga / off; sensibilidade / sensitivity (padrão / default `1.0`); `1` inverte / inverts Y |

@@ -533,7 +533,7 @@ static const char *language_suffix(void) {
     case 4: return "de";
     case 5: return "it";
     case 6: return "nl";
-    case 7: case 15: return "pt";
+    case 7: case 17: return "pt";
     case 8: return "ru";
     case 9: return "ko";
     case 10: case 11: return "zh";

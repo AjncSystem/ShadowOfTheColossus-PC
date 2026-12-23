@@ -104,5 +104,8 @@ void runtime_trophy_refresh(void);
 int runtime_trophy_unlock(int id);
 uintptr_t runtime_savedata_resolve(const char *name);
 void runtime_savedata_report(void);
+/* sotc: how far the start-up got: 0 no profile read yet, 1 profile read and a progress save exists,
+ * 2 progress save read (the game is loading it), -1 profile read and nothing to continue. */
+int runtime_savedata_start_state(void);
 void runtime_thread_attach_host(const char *name);
 #endif

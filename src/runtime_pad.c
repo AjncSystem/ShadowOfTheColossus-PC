@@ -549,10 +549,30 @@ static void touch_ids(PadData *d) {
     else if (!since) since=d->timestamp;
     d->touch_held_time=d->touch_count ? (uint32_t)(d->timestamp-since) : 0;
 }
+/* sotc: SOTC_AUTO_CONTINUE=1 (launcher: "Straight into the game"): X skips the film, passes the
+ * title and picks Continue, which the game's own menu has selected when there is a save. The engine's
+ * +nointro started the game without reading the profile or the save (wrong progress and subtitles).
+ * X only from 2 s after the profile was read (earlier the engine takes it for +nointro) until the
+ * progress save is read; any real button, no save, or 90 s end it for good. */
+static void auto_continue(PadData *d) {
+    static int state=-1; static uint64_t since;
+    if (state<0) { const char *e=getenv("SOTC_AUTO_CONTINUE"); state=e && e[0]=='1'; }
+    if (!state) return;
+    const int start=runtime_savedata_start_state();
+    if (!start) return;
+    const uint64_t now=now_us();
+    if (!since) since=now;
+    const char *end=start==2 ? "the save is loading" : start<0 ? "no save to continue" :
+        d->buttons ? "the player pressed a button" : now-since>90000000 ? "timed out" : NULL;
+    if (end) { printf("Runtime: auto continue ended: %s\n",end); state=0; return; }
+    if (now-since<2000000) return;
+    if ((now-since-2000000)%4500000<3000000) d->buttons|=BTN_CROSS;
+}
 static void sample(PadData *d) {
     sample_host(d);
     if (bbgpu_overlay_captures_input()) return;
     record_sample(d);
+    auto_continue(d);
     read_inject();
     replay_sample(d);
     d->buttons|=injected.buttons;

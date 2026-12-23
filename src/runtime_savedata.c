@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include <time.h>
 #include <dirent.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -282,6 +283,17 @@ static ABI int32_t save_terminate(void) {
     pthread_mutex_unlock(&lock);
     initialized=0; return 0;
 }
+/* sotc: SOTC_AUTO_CONTINUE (runtime_pad.c) presses X from the profile read to the progress read. */
+static atomic_int start_state;
+int runtime_savedata_start_state(void) { return atomic_load(&start_state); }
+static int progress_exists(const char *base) {
+    DIR *dir=opendir(base);
+    int found=0;
+    for (struct dirent *e; dir && !found && (e=readdir(dir)); )
+        found=strstr(e->d_name,"ShadowProgress") && !strstr(e->d_name,".sce_");
+    if (dir) closedir(dir);
+    return found;
+}
 static int32_t mount(int32_t user, const char *title, const DirName *dir, uint64_t blocks, uint32_t mode, MountResult *result) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     if (user<0) return ERR_INVALID_USER;
@@ -323,6 +335,9 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint64
     pthread_mutex_unlock(&lock);
     printf("Runtime: save data '%s' mounted at %s (%s%s)\n",dir->data,result->point.data,
            exists ? "existing" : "created",(mode & MODE_RDONLY) ? ", read-only" : "");
+    if (strstr(dir->data,"ShadowProgress")) atomic_store(&start_state,2);
+    else if (!atomic_load(&start_state) && strstr(dir->data,"ShadowProfile"))
+        atomic_store(&start_state,exists && progress_exists(base) ? 1 : -1);
     return 0;
 }
 static ABI int32_t save_mount(const Mount1 *m, MountResult *result) {

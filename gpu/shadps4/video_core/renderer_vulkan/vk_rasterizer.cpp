@@ -3163,11 +3163,12 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 }
 
 // sotc: the two grass compute shaders (grass blades; taller weeds). Their flatbufs hold the blade
-// height scale and 7 view distances that thin the grass out in bands.
-// The flatbuf also holds the camera position and the 7 cull planes of the passes (xyz normal, w;
-// a point is inside where dot(n, p) + w >= 0): left, right, bottom, top, near, then two far planes
-// (10 m and 36 m ahead in the game's grass views). Those far planes are the hard cut where the
-// tufts stop being made (#548): the distance slider moves them out too.
+// height scale and 8 view distances (4 [start, end] thinning band pairs, matching 0x4e1430).
+// The flatbuf also holds the camera position and 16 cull planes (xyz normal, w; a point is inside
+// where dot(n, p) + w >= 0) starting at S+0x30 (0x4e0a40): plane 0 (view mask 0x03, written by
+// 0x4e0c10) is the main camera's hard grass far-cutoff plane, planes 1..5 are the camera frustum
+// sides, and planes 6..9 (masks 0x04..0x20, 0x4e0b90) are the shadow cascades. Plane 0 is the
+// hard cut where tufts stop being made (#548): the distance slider moves it out too.
 struct Vegetation {
     u64 hash;
     u32 height_dword;
@@ -3176,16 +3177,17 @@ struct Vegetation {
     u32 planes_dword;
 };
 constexpr std::array<Vegetation, 2> kVegetation{
-    {{0xfeaef49e, 32, 53, 24, 83}, {0x287f5d44, 30, 35, 22, 65}}};
-constexpr u32 kVegetationFarPlanes[] = {5, 6};
-constexpr u32 kVegetationBands = 7;
+    {{0xfeaef49e, 32, 52, 24, 79}, {0x287f5d44, 30, 34, 22, 61}}};
+constexpr u32 kVegetationFarPlanes[] = {0};
+constexpr u32 kVegetationBands = 8;
 // sotc: the grass patch compute picks each patch's blade LOD from floor(k * ln(scale * size / area));
 // a smaller scale gives the patches near the camera their full blade count sooner.
 constexpr u64 kGrassPatchHash = 0x6172cbb0;
 constexpr u32 kGrassPatchLodDword = 30;
-// sotc: its camera, cull planes (as above) and the distance past which no patch is made (#548).
+// sotc: its camera, cull planes (plane 0 = main-camera far cutoff, as above) and the distance
+// past which no patch is made (#548).
 constexpr u32 kGrassPatchCameraDword = 22;
-constexpr u32 kGrassPatchPlanesDword = 67;
+constexpr u32 kGrassPatchPlanesDword = 63;
 constexpr u32 kGrassPatchMaxDistDword = 56;
 
 // sotc: moves a far cull plane of a grass flatbuf so that its distance from the camera is m times
@@ -4901,7 +4903,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                 const float patch_dist = grass_cull_follows ? std::max(veg_scales[0], veg_scales[2]) : 1.f;
                 if (const float lod = veg_scales[4];
                     stage.pgm_hash == kGrassPatchHash && (lod != 1.f || patch_dist != 1.f) &&
-                    stage.FlatBuf().size() > kGrassPatchPlanesDword + 7 * 4) {
+                    stage.FlatBuf().size() >= kGrassPatchPlanesDword + 4) {
                     static std::vector<u32> patch_flat;
                     patch_flat.assign(flat, flat + stage.FlatBuf().size());
                     patch_flat[kGrassPatchLodDword] =

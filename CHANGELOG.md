@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.81.2 — em preparação
+## 0.81.2 — 2026-12-23
+- 💾 **"Ir direto para o save" abre o seu último save**: a opção que pula o filme e o menu começava um jogo novo, sem ler nenhum save. Agora o port passa sozinho pelo filme e pelo menu e escolhe Continuar. Qualquer botão devolve o controle a você; sem nenhum save, o menu aparece normalmente.
+- 🌐 **Português (Brasil) corrigido**: em "Idioma do sistema", essa opção mandava ao jogo o código do norueguês. Quem já tinha escolhido é corrigido sozinho. No Linux, use `BB_LANGUAGE=17` (não 15).
 - 🩺 **Relatório de queda mais completo**: quando o jogo fecha com erro, o port guarda também um pedaço pequeno da memória do jogo em volta do erro (cerca de 1 MB no máximo), em `user/crashes/*.mem`, para dar para ver o que estava estragado. O botão "Gerar relatório" do lançador inclui o arquivo mais recente. **O que vai nele**: só memória do jogo (dados e objetos, que podem conter textos como o nome do jogador). **O que não vai**: memória do lançador, variáveis de ambiente e o código do jogo. Nada é enviado sozinho. Não muda nada enquanto o jogo roda; `SOTC_CRASH_MEMORY=0` desliga. Vale no Windows e no Linux.
 
 ### English
+- 💾 **"Straight into the save" opens your last save**: the option that skips the film and the menu used to start a new game without reading any save. The port now goes through the film and the menu by itself and picks Continue. Any button gives you back control; without a save the menu shows as usual.
+- 🌐 **Portuguese (Brazil) fixed**: in "System language" this choice sent the game the code for Norwegian. Saved settings are corrected automatically. On Linux use `BB_LANGUAGE=17` (not 15).
 - 🩺 **More complete crash report**: when the game closes with an error, the port also keeps a small piece of the game's memory around the error (about 1 MB at most), in `user/crashes/*.mem`, so that what was damaged can be seen. The launcher's "Make a report" button includes the newest one. **What is in it**: only the game's memory (data and objects, which may contain texts such as the player name). **What is not**: the launcher's memory, environment variables and the game's code. Nothing is sent by itself. Nothing changes while the game runs; `SOTC_CRASH_MEMORY=0` turns it off. Works on Windows and Linux.
 
 ## 0.81.1 — 2026-12-22

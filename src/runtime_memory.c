@@ -8,6 +8,7 @@
  * encode 40-bit addresses, so host-default 0x7f... addresses would not fit. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_crash_memory.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2032,6 +2033,15 @@ int runtime_memory_copy_out(uintptr_t source, unsigned char *dest, uint64_t size
         at=stop;
     }
     read_unlock();
+    return 1;
+}
+/* sotc: for the crash handler (runtime_crash_memory.c): any thread, the crashed one included, may
+ * hold the table lock, so only the lock-free lookup is used; while a writer is in the middle of a
+ * change it gives up after its tries. */
+int runtime_memory_crash_region(uintptr_t address, const unsigned char **backing) {
+    Vma e;
+    if (!vma_lookup_fast(address,&e) || e.kind==KIND_RESERVED || !backing_base) return 0;
+    *backing=backing_base+e.phys+(address-e.start);
     return 1;
 }
 /* GPU page tracking: restrict host access, never beyond the guest's own protection. */

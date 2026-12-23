@@ -8,6 +8,7 @@
 #include <cpuid.h>
 #include "runtime.h"
 #include "runtime_event.h"
+#include "runtime_crash_memory.h"
 #include "runtime_render_window.h"
 #include "gpu/bbgpu.h"
 #include "gpu/sotc/sotc_patches.h"
@@ -23,6 +24,7 @@
 #include <mmsystem.h>
 #else
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <malloc.h>
 #include <unistd.h>
 #include <signal.h>
@@ -1030,7 +1032,8 @@ static DWORD WINAPI stacks_watcher(void *path) {
     }
     return 0;
 }
-/* sotc: a fatal fault also writes a minidump (threads, stacks and registers, no guest memory) to
+/* sotc: a fatal fault also writes a minidump (threads, stacks and registers; the game's memory
+ * around the crash goes to a .mem file next to it, runtime_crash_memory.c) to
  * <user>/crashes/, where the launcher keeps the session log of a crash. dbghelp is loaded at
  * start-up, not in the handler. SOTC_MINIDUMP=0 turns it off. */
 typedef BOOL (WINAPI *MiniDumpWriteDumpFn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
@@ -1046,14 +1049,16 @@ static void minidump_prepare(const char *user_dir) {
     if (dbghelp) minidump_write=(MiniDumpWriteDumpFn)(void *)GetProcAddress(dbghelp,"MiniDumpWriteDump");
     snprintf(crash_dump_dir,sizeof(crash_dump_dir),"%s/crashes",user_dir);
 }
-static void minidump_write_now(EXCEPTION_POINTERS *info) {
-    if (!minidump_write || !crash_dump_dir[0]) return;
+/* <user>/crashes/<time of the crash>_bb-probe.<extension> */
+static void crash_file_path(char *path, size_t capacity, const SYSTEMTIME *t, const char *extension) {
     CreateDirectoryA(crash_dump_dir,NULL);
-    SYSTEMTIME t;
-    GetLocalTime(&t);
+    snprintf(path,capacity,"%s/%04u-%02u-%02u_%02u-%02u-%02u_bb-probe.%s",crash_dump_dir,
+             t->wYear,t->wMonth,t->wDay,t->wHour,t->wMinute,t->wSecond,extension);
+}
+static void minidump_write_now(EXCEPTION_POINTERS *info, const SYSTEMTIME *t) {
+    if (!minidump_write || !crash_dump_dir[0]) return;
     char path[MAX_PATH+64];
-    snprintf(path,sizeof(path),"%s/%04u-%02u-%02u_%02u-%02u-%02u_bb-probe.dmp",crash_dump_dir,
-             t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond);
+    crash_file_path(path,sizeof(path),t,"dmp");
     HANDLE file=CreateFileA(path,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
     if (file==INVALID_HANDLE_VALUE) return;
     MINIDUMP_EXCEPTION_INFORMATION exception={GetCurrentThreadId(),info,FALSE};
@@ -1063,8 +1068,28 @@ static void minidump_write_now(EXCEPTION_POINTERS *info) {
     CloseHandle(file);
     fprintf(stderr,ok ? "Crash dump: %s\n" : "Crash dump failed: %s\n",path);
 }
+/* The thread writing the game's memory: a fault there must end the process, not wait for itself. */
+static DWORD crash_memory_thread;
+static void crash_memory_write_now(EXCEPTION_POINTERS *info, const SYSTEMTIME *t) {
+    if (!crash_dump_dir[0]) return;
+    const EXCEPTION_RECORD *record=info->ExceptionRecord;
+    const CONTEXT *c=info->ContextRecord;
+    const CrashMemoryRequest request={
+        .registers={c->Rax,c->Rbx,c->Rcx,c->Rdx,c->Rsi,c->Rdi,c->Rbp,c->Rsp,
+                    c->R8,c->R9,c->R10,c->R11,c->R12,c->R13,c->R14,c->R15},
+        .rip=c->Rip,
+        .fault_address=record->ExceptionCode==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2 ?
+                       record->ExceptionInformation[1] : 0,
+        .code=record->ExceptionCode, .thread=GetCurrentThreadId()};
+    char path[MAX_PATH+64];
+    crash_file_path(path,sizeof(path),t,"mem");
+    crash_memory_thread=GetCurrentThreadId();
+    const int blocks=runtime_crash_memory_write(path,&request);
+    if (blocks>=0) fprintf(stderr,"Crash memory: %s (%d KiB of the game's memory)\n",path,blocks);
+}
 static int fatal_reported;
 static LONG fatal_exception(EXCEPTION_POINTERS *info) {
+    if (crash_memory_thread==GetCurrentThreadId()) TerminateProcess(GetCurrentProcess(),3);
     if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) { Sleep(INFINITE); }
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     const CONTEXT *c=info->ContextRecord;
@@ -1115,7 +1140,11 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
         rbp=frame[0];
     }
     fflush(NULL);
-    minidump_write_now(info);
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    minidump_write_now(info,&now);
+    fflush(NULL); /* the log and the minidump are complete before anything below */
+    crash_memory_write_now(info,&now);
     fflush(NULL);
     TerminateProcess(GetCurrentProcess(),3);
     return EXCEPTION_CONTINUE_SEARCH;
@@ -2090,6 +2119,33 @@ static void apply_sotc_cmdline(const char *path, uint64_t size) {
     printf("Engine command line: %s\n",text);
 }
 #ifndef _WIN32
+/* sotc: <user>/crashes/<start of the session>_bb-probe.mem, made up before the game starts. */
+static char crash_memory_dir[4096], crash_memory_path[4200];
+static void crash_memory_path_prepare(const char *user_dir) {
+    char stamp[32]="";
+    const time_t now=time(NULL);
+    struct tm local;
+    if (localtime_r(&now,&local)) strftime(stamp,sizeof(stamp),"%Y-%m-%d_%H-%M-%S",&local);
+    const int n=snprintf(crash_memory_dir,sizeof(crash_memory_dir),"%s/crashes",user_dir);
+    if (n<0 || (size_t)n>=sizeof(crash_memory_dir)) return;
+    snprintf(crash_memory_path,sizeof(crash_memory_path),"%s/%s_bb-probe.mem",crash_memory_dir,stamp);
+}
+static void crash_memory_write_now(int sig, const siginfo_t *info, const greg_t *r) {
+    if (!crash_memory_path[0]) return;
+    const CrashMemoryRequest request={
+        .registers={(uint64_t)r[REG_RAX],(uint64_t)r[REG_RBX],(uint64_t)r[REG_RCX],(uint64_t)r[REG_RDX],
+                    (uint64_t)r[REG_RSI],(uint64_t)r[REG_RDI],(uint64_t)r[REG_RBP],(uint64_t)r[REG_RSP],
+                    (uint64_t)r[REG_R8],(uint64_t)r[REG_R9],(uint64_t)r[REG_R10],(uint64_t)r[REG_R11],
+                    (uint64_t)r[REG_R12],(uint64_t)r[REG_R13],(uint64_t)r[REG_R14],(uint64_t)r[REG_R15]},
+        .rip=(uint64_t)r[REG_RIP], .fault_address=(uint64_t)(uintptr_t)info->si_addr,
+        .code=(uint32_t)sig, .thread=(uint32_t)syscall(SYS_gettid)};
+    mkdir(crash_memory_dir,0755);
+    if (runtime_crash_memory_write(crash_memory_path,&request)<0) return;
+    static const char prefix[]="Crash memory: ";
+    ssize_t written_=write(2,prefix,sizeof(prefix)-1);
+    written_=write(2,crash_memory_path,strlen(crash_memory_path));
+    written_=write(2,"\n",1); (void)written_;
+}
 static void dump_frames(ucontext_t *uc);
 static void fault(int sig, siginfo_t *info, void *context) {
     if (sig == SIGSEGV && image) {
@@ -2164,6 +2220,7 @@ static void fault(int sig, siginfo_t *info, void *context) {
             snprintf(line, sizeof(line), "  #%d %p\n", i, frames[i]);
         ssize_t written_=write(2, line, strlen(line)); (void)written_;
     }
+    crash_memory_write_now(sig, info, r);
     _exit(128 + sig);
 }
 #endif
@@ -2601,6 +2658,15 @@ int main(int argc, char **argv) {
     image = allocate_image(round_page(size) + SOTC_TRAMPOLINE_SIZE);
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
+    runtime_crash_memory_image((uintptr_t)image);
+    for (uint64_t i=0;i<ns;++i)
+        if (!(segments[i].flags & 1))
+            runtime_crash_memory_segment((uintptr_t)image+segments[i].address,
+                                         (uintptr_t)image+segments[i].address+round_page(segments[i].size));
+    runtime_crash_memory_prepare();
+#ifndef _WIN32
+    crash_memory_path_prepare(user_dir ? user_dir : "user");
+#endif
     if (!cpu_only) {
         char title[128]="Bloodborne", serial[16]="UNKNOWN", sfo[4096];
         uint32_t attributes=0;

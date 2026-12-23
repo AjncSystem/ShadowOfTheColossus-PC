@@ -639,11 +639,22 @@ def keep_crash_log(log_dir, code):
         shutil.copy2(log_dir / 'last_run.log', crashes / f'{stamp}_{code & 0xffffffff:#x}.log')
         for old in sorted(crashes.glob('*.log'))[:-CRASH_LOGS_KEPT]:
             old.unlink()
-        # Minidumps written by bb-probe on a fatal fault (src/probe.c): the last 5.
-        for old in sorted(crashes.glob('*.dmp'))[:-5]:
-            old.unlink()
+        # Written by bb-probe on a fatal fault (src/probe.c): minidumps, and the game's memory
+        # around the crash (src/runtime_crash_memory.c). The last 5 of each.
+        for kind in ('*.dmp', '*.mem'):
+            for old in sorted(crashes.glob(kind))[:-5]:
+                old.unlink()
     except OSError:
         pass
+
+
+def report_files(data):
+    """The files of the user folder that go into a report: the last two sessions' logs and events,
+    the 6 newest crash logs, the newest minidump and the newest crash memory."""
+    newest = lambda kind, n: sorted((data / 'crashes').glob(kind), key=lambda p: p.stat().st_mtime)[-n:]
+    files = [data / n for n in ('last_run.log', 'last_run.1.log', 'events.log', 'events.1.log')]
+    files += newest('*.log', 6) + newest('*.dmp', 1) + newest('*.mem', 1)
+    return [f for f in files if f.is_file()]
 
 
 def start_event_log(log_dir, settings, env):
@@ -3169,12 +3180,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             return
         self.collect()
         data = user_dir(self.app)
-        files = [data / n for n in ('last_run.log', 'last_run.1.log', 'events.log', 'events.1.log')]
-        crashes = data / 'crashes'
-        if crashes.is_dir():
-            logs = sorted(crashes.glob('*.log'), key=lambda p: p.stat().st_mtime)[-6:]
-            dumps = sorted(crashes.glob('*.dmp'), key=lambda p: p.stat().st_mtime)[-1:]
-            files += logs + dumps
+        files = report_files(data)
         settings = dict(self.app, player_name='')
         info = game_info(self.app.get('game_dir'))
         summary = '\n'.join([
@@ -3190,8 +3196,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                 archive.writestr('report.txt', summary + '\n')
                 archive.writestr('launcher_settings.json', json.dumps(settings, indent=2, ensure_ascii=False))
                 for file in files:
-                    if file.is_file():
-                        archive.write(file, file.relative_to(data).as_posix())
+                    archive.write(file, file.relative_to(data).as_posix())
         except OSError as error:
             self.messagebox.showerror('Shadow of the Colossus', _('Não foi possível salvar o relatório: {}',
                                                                  'Could not save the report: {}').format(error))
@@ -3200,7 +3205,12 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             'Relatório salvo em\n{}\n\nAnexe este arquivo na issue do GitHub. Ele tem os registros das últimas '
             'sessões e as pastas do jogo e do port (sem o nome do jogador).',
             'Report saved to\n{}\n\nAttach this file to the GitHub issue. It holds the last sessions\' logs and '
-            'the game and port folders (without the player name).').format(target))
+            'the game and port folders (without the player name).').format(target)
+            + (_('\n\nComo houve uma queda, ele também leva um pedaço pequeno (cerca de 1 MB no máximo) da memória '
+                 'do jogo, que pode conter textos do jogo, como o nome do jogador.',
+                 '\n\nAs there was a crash, it also holds a small piece (about 1 MB at most) of the game\'s '
+                 'memory, which may contain texts of the game, such as the player name.')
+               if any(f.suffix == '.mem' for f in files) else ''))
         self.open_path(Path(target).parent)
 
     def exit_backup(self):

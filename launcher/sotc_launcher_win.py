@@ -1437,6 +1437,43 @@ def is_wide(size):
     return w * 9 > h * 16 * 1.02
 
 
+def same_folder(a, b):
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def swap_in_saves(source, target):
+    """`source` copied to be the game's saves folder; the saves there now go to <name>.bak. The copy is
+    complete before anything moves, so a failed copy changes nothing, and `source` can be that .bak."""
+    if same_folder(source, target):
+        raise ValueError('already the saves folder')
+    new, backup = target.with_name(target.name + '.new'), target.with_name(target.name + '.bak')
+    shutil.rmtree(new, ignore_errors=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, new)
+    if target.exists() and any(target.iterdir()):
+        if backup.exists():
+            shutil.rmtree(backup)
+        target.rename(backup)
+    elif target.exists():
+        target.rmdir()
+    new.rename(target)
+
+
+def replace_folder(source, target):
+    """`source` copied over the folder `target`, which is only removed once the copy is complete."""
+    new = target.with_name(target.name + '.restore')  # a name the port's save list skips
+    shutil.rmtree(new, ignore_errors=True)
+    try:
+        shutil.copytree(source, new)
+        if target.exists():
+            shutil.rmtree(target)
+        new.rename(target)
+    except OSError:
+        if target.exists():
+            shutil.rmtree(new, ignore_errors=True)
+        raise
+
+
 def shadps4_saves(serial):
     """Save folders of the game serial in shadPS4 installations next to the port or in the usual
     places."""
@@ -2824,18 +2861,21 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         target = user_dir({'user_dir': self.var('user_dir').get()}) / 'savedata' / '1' / serial
         # sotc: one save folder picked (it holds sce_sys/param.sfo): import it as one save. The
         # runtime creates the port's metadata for saves that come without it.
-        single = (source / 'sce_sys' / 'param.sfo').is_file()
+        if (source / 'sce_sys' / 'param.sfo').is_file():
+            self.import_save_folders([source])
+            return
+        if same_folder(source, target):
+            self.messagebox.showinfo('Shadow of the Colossus', _(
+                'Estes já são os saves que o jogo usa. Não há nada para importar.',
+                'These are already the saves the game uses. There is nothing to import.'))
+            return
         try:
-            if not single and target.exists() and any(target.iterdir()):
+            if target.exists() and any(target.iterdir()):
                 if not self.messagebox.askyesno('Shadow of the Colossus', _(
                         'Já há saves em {}. Substituir? (uma cópia fica em {}.bak)',
                         'There are saves in {} already. Replace them? (a copy stays in {}.bak)').format(target, target.name)):
                     return
-                backup = target.with_name(target.name + '.bak')
-                shutil.rmtree(backup, ignore_errors=True)
-                target.rename(backup)
-            target.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(source, target / source.name if single else target, dirs_exist_ok=True)
+            swap_in_saves(source, target)
         except OSError as error:
             self.messagebox.showerror('Shadow of the Colossus', _('Não foi possível importar o save: {}',
                                                                  'Could not import the save: {}').format(error))
@@ -3035,7 +3075,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             sfo = None
         for path in (folder.iterdir() if folder.is_dir() else ()):
             name = path.name
-            if not path.is_dir() or name.startswith('.') or name.endswith(('.sce_sys', '.sce_backup', '.bak')):
+            if not path.is_dir() or name.startswith('.') or name.endswith(('.sce_sys', '.sce_backup', '.bak', '.restore')):
                 continue
             values = save_param(folder / (name + '.sce_sys') / 'param.bin')
             if not values.get('SUBTITLE'):
@@ -3256,6 +3296,11 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                 'No save found there (a save is a folder with sce_sys/param.sfo).'))
             return
         target = self.saves_folder()
+        if any(same_folder(p.parent, target) for p in saves):
+            self.messagebox.showinfo('Shadow of the Colossus', _(
+                'Estes já são os saves que o jogo usa. Não há nada para importar.',
+                'These are already the saves the game uses. There is nothing to import.'))
+            return
         existing = [p.name for p in saves if (target / p.name).exists()]
         if existing and not self.messagebox.askyesno('Shadow of the Colossus', _(
                 'Substituir {} save(s) com o mesmo nome? Um backup de todos é feito antes.',
@@ -3268,8 +3313,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             for save in saves:
                 for part in (save, save.with_name(save.name + '.sce_sys'), save.with_name(save.name + '.sce_backup')):
                     if part.is_dir():
-                        shutil.rmtree(target / part.name, ignore_errors=True)
-                        shutil.copytree(part, target / part.name)
+                        replace_folder(part, target / part.name)
         except OSError as error:
             self.messagebox.showerror('Shadow of the Colossus', _('Não foi possível importar o save: {}',
                                                                  'Could not import the save: {}').format(error))
@@ -3905,13 +3949,8 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             self.append(text + '\n')
 
     def copy_save(self, source):
-        target = self.saves_folder()
-        if target.exists() and any(target.iterdir()):
-            backup = target.with_name(target.name + '.bak')
-            shutil.rmtree(backup, ignore_errors=True)
-            target.rename(backup)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source, target, dirs_exist_ok=True)
+        if not same_folder(source, self.saves_folder()):
+            swap_in_saves(Path(source), self.saves_folder())
 
     # ---- game process ------------------------------------------------------------------------
     def play(self):

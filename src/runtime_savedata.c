@@ -166,8 +166,8 @@ static uint64_t quota_blocks(const char *meta) {
 static int write_quota(const char *meta, uint64_t blocks) {
     char path[720]; snprintf(path,sizeof(path),"%s/blocks",meta);
     FILE *f=fopen(path,"w");
-    if (f && fprintf(f,"%llu\n",(unsigned long long)blocks)>0 && !fclose(f)) return 0;
-    if (f) fclose(f);
+    const int written=f && fprintf(f,"%llu\n",(unsigned long long)blocks)>0;
+    if (f && !fclose(f) && written) return 0;
     fprintf(stderr,"Runtime: cannot write save quota %s (errno %d)\n",path,errno);
     return -1;
 }
@@ -389,6 +389,18 @@ static int move_dir(const char *from, const char *to) {
     return rename(from,to);
 #endif
 }
+/* The new folder takes the place of `to`, which is moved aside and only removed afterwards: when
+ * the last step fails (a file held open by an antivirus) the old one comes back. */
+static int swap_dir(const char *from, const char *to) {
+    char old[760]; struct stat st;
+    snprintf(old,sizeof(old),"%s.restore",to);
+    remove_tree(old);
+    const int had=!stat(to,&st);
+    if (had && move_dir(to,old)) return -1;
+    if (move_dir(from,to)) { if (had) move_dir(old,to); return -1; }
+    if (had) remove_tree(old);
+    return 0;
+}
 static void backup_paths(const char *host, char *backup, size_t size) { snprintf(backup,size,"%s.sce_backup",host); }
 static int make_backup(const char *host, const char *meta) {
     char backup[720], tmp[740], part[760];
@@ -399,7 +411,7 @@ static int make_backup(const char *host, const char *meta) {
     int r=copy_tree(host,part);
     snprintf(part,sizeof(part),"%s/meta",tmp);
     if (!r) r=copy_tree(meta,part);
-    if (!r) { remove_tree(backup); r=move_dir(tmp,backup); }
+    if (!r) r=swap_dir(tmp,backup);
     if (r) { remove_tree(tmp); fprintf(stderr,"Runtime: cannot back up save data %s (errno %d)\n",host,errno); }
     return r;
 }
@@ -688,13 +700,14 @@ static ABI int32_t save_restore_backup(const RestoreBackup *r) {
     int32_t result=busy ? ERR_BUSY : 0;
     if (!busy) {
         /* Data first (to a temporary beside it, then swapped in), then the metadata. */
-        snprintf(tmp,sizeof(tmp),"%s.restore",host);
+        snprintf(tmp,sizeof(tmp),"%s.restore.new",host);
         remove_tree(tmp);
-        if (copy_tree(part,tmp) || (remove_tree(host),move_dir(tmp,host))) result=ERR_INTERNAL;
+        if (copy_tree(part,tmp) || swap_dir(tmp,host)) result=ERR_INTERNAL;
         snprintf(part,sizeof(part),"%s/meta",backup);
-        snprintf(tmp,sizeof(tmp),"%s.restore",meta);
+        if (result) remove_tree(tmp);
+        snprintf(tmp,sizeof(tmp),"%s.restore.new",meta);
         remove_tree(tmp);
-        if (!result && (copy_tree(part,tmp) || (remove_tree(meta),move_dir(tmp,meta)))) result=ERR_INTERNAL;
+        if (!result && (copy_tree(part,tmp) || swap_dir(tmp,meta))) result=ERR_INTERNAL;
         if (result) remove_tree(tmp);
     }
     pthread_mutex_unlock(&lock);

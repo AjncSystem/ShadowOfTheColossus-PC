@@ -318,7 +318,7 @@ def open_session_log(user):
 
 def keep_crash_log(user, code):
     """After a session that ended with an error code, copies its log to
-    user/crashes/<date>_<time>_<code>.log (the last 20, and the last 5 minidumps, are kept)."""
+    user/crashes/<date>_<time>_<code>.log (the last 20, and the last 5 .dmp and .mem, are kept)."""
     if code == 0:
         return
     import time
@@ -329,8 +329,9 @@ def keep_crash_log(user, code):
         shutil.copy2(user / 'last_run.log', crashes / f'{stamp}_{code & 0xffffffff:#x}.log')
         for old in sorted(crashes.glob('*.log'))[:-CRASH_LOGS_KEPT]:
             old.unlink()
-        for old in sorted(crashes.glob('*.dmp'))[:-5]:
-            old.unlink()
+        for kind in ('*.dmp', '*.mem'):
+            for old in sorted(crashes.glob(kind))[:-5]:
+                old.unlink()
     except OSError:
         pass
 

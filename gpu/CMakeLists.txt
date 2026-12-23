@@ -360,3 +360,8 @@ add_executable(upscaler-support-test EXCLUDE_FROM_ALL ../tests/test_upscaler_sup
 target_include_directories(upscaler-support-test PRIVATE shim)
 target_compile_options(upscaler-support-test PRIVATE -UNDEBUG)
 
+# sotc: the game's memory in the crash report (src/runtime_crash_memory.c); no game, no GPU.
+add_executable(crash-memory-test EXCLUDE_FROM_ALL ../tests/test_crash_memory.c ../src/runtime_crash_memory.c)
+set_target_properties(crash-memory-test PROPERTIES C_STANDARD 11)
+target_include_directories(crash-memory-test PRIVATE ../src)
+target_compile_options(crash-memory-test PRIVATE -Wall -Wextra -Werror)

@@ -1,10 +1,12 @@
 # Changelog
 
 ## 0.81.3 — 2026-12-28
+- 🛡️ **Queda depois dos créditos corrigida na origem**: resultados da placa de vídeo, cheios de zeros, voltavam por cima das anotações que o jogo guarda sobre a própria memória, e ele fechava. O port já tinha uma proteção contra isso, mas ela só cobria a primeira parte dessa memória; agora cobre também as partes que o jogo acrescenta depois. No teste, o final inteiro caía em 2 de 4 rodadas; com a correção, nenhuma queda em 5, e o registro mostra a proteção agindo em 3 delas. Isso pode ajudar em outras quedas, mas não foi provado. `SOTC_GUARD_BY_PIECES=0` volta ao antigo.
 - 🛡️ **Queda por falta de páginas de memória** (#558): um ajuste nosso no gerenciador de memória do jogo pedia páginas demais e não tentava a segunda reserva de memória. Um jogador caía nos créditos com esse erro. Se as duas reservas acabarem, o jogo ainda pode fechar.
 - ⚙️ **"Leituras rápidas da GPU" desligadas de verdade**: quem atualizou de uma versão anterior à 0.72 continuava com elas ligadas. Esta versão desliga a opção mais uma vez para todos. **Se você a ligou de propósito, marque de novo.** O `events.log` agora diz se ela está ligada.
 
 ### English
+- 🛡️ **Crash after the credits fixed at its source**: results from the graphics card, full of zeros, were copied back over the notes the game keeps about its own memory, and it closed. The port already had a guard against this, but it only covered the first part of that memory; it now also covers the parts the game adds later. In testing the whole ending crashed in 2 of 4 runs; with the fix, none in 5, and the log shows the guard acting in 3 of them. This may help with other crashes, but that is not proven. `SOTC_GUARD_BY_PIECES=0` brings the old behaviour back.
 - 🛡️ **Crash when memory pages ran out** (#558): one of our changes to the game's memory manager asked for too many pages and did not try the second memory pool. One player crashed in the credits with this error. If both pools run out, the game can still close.
 - ⚙️ **"Fast GPU readbacks" really off**: settings that came from a version before 0.72 kept them on. This version turns the option off once more for everyone. **If you turned it on on purpose, tick it again.** `events.log` now says whether it is on.
 

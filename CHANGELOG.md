@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.81.3 — 2026-12-28
+- 🛡️ **Queda por falta de páginas de memória** (#558): um ajuste nosso no gerenciador de memória do jogo pedia páginas demais e não tentava a segunda reserva de memória. Um jogador caía nos créditos com esse erro. Se as duas reservas acabarem, o jogo ainda pode fechar.
+- ⚙️ **"Leituras rápidas da GPU" desligadas de verdade**: quem atualizou de uma versão anterior à 0.72 continuava com elas ligadas. Esta versão desliga a opção mais uma vez para todos. **Se você a ligou de propósito, marque de novo.** O `events.log` agora diz se ela está ligada.
+
+### English
+- 🛡️ **Crash when memory pages ran out** (#558): one of our changes to the game's memory manager asked for too many pages and did not try the second memory pool. One player crashed in the credits with this error. If both pools run out, the game can still close.
+- ⚙️ **"Fast GPU readbacks" really off**: settings that came from a version before 0.72 kept them on. This version turns the option off once more for everyone. **If you turned it on on purpose, tick it again.** `events.log` now says whether it is on.
+
 ## 0.81.2 — 2026-12-23
 - 💾 **"Ir direto para o save" abre o seu último save**: a opção que pula o filme e o menu começava um jogo novo, sem ler nenhum save. Agora o port passa sozinho pelo filme e pelo menu e escolhe Continuar. Qualquer botão devolve o controle a você; sem nenhum save, o menu aparece normalmente.
 - 🌐 **Português (Brasil) corrigido**: em "Idioma do sistema", essa opção mandava ao jogo o código do norueguês. Quem já tinha escolhido é corrigido sozinho. Na versão europeia (CUSA08809) os menus aparecem em português de Portugal. No Linux, use `BB_LANGUAGE=17` (não 15).

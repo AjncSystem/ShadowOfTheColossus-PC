@@ -94,9 +94,15 @@ CVAR_MODES = {
 # Page allocator (0x41a1e0): it carves a new chunk only when the free-page tally at pool+0x74 is
 # 0, and the tally drifts above the bitmap's real free count. With the bitmap empty and the tally
 # not 0, the scan found no bit and read bitmap[-1] (crash at 0x41a371). On a failed scan: tally 0,
-# then carve a chunk (0x41a1f1, needs eax 0) and scan again.
+# then the game's own path for a tally of 0 (0x41a1e0: the other pool when this one has no chunk
+# left, else carve one) and scan again. That path takes eax 0 and ecx = the pages gathered so far
+# ([rbp-0x60]); the scan loop left the bitmap's word count in ecx. Up to 0.81.2 the patch entered at
+# 0x41a1f1 with it: pages missing = 2 - 0x8f0 (#558), so the block mapped the whole free run over
+# the blocks after it, and a pool with no chunk left crashed at 0x41a2c0 (read of 0x58) without
+# trying the other pool. tests/test_page_allocator.py runs the game's code with the patch.
+#   xor eax,eax; mov [r14+0x74],eax; mov ecx,[rbp-0x60]; jmp 0x41a1e0; nop
 POOL_FIX = (0x41a321, bytes.fromhex('eb34666666662e0f1f840000000000'),
-            bytes.fromhex('41c7467400000000' '31c0' 'e9c1feffff'))
+            bytes.fromhex('31c0' '41894674' '8b4da0' 'e9b1feffff' '90'))
 # Above this many rendered pixels the larger render target pool pushes the game's free system
 # memory figure under texturePoolReserveSystemMemMiBs (220), and the texture streamer drops every
 # texture to mip 3 every second or so (fine textures flicker). Reserve 0 there; it needs POOL_FIX.

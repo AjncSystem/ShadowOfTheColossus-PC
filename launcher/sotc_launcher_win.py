@@ -231,6 +231,10 @@ APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), '
 # older launcher get them once when this one first loads them (load_settings). Every release that
 # changes a default for the better adds its entry here.
 DEFAULT_UPGRADES = [
+    # Fast GPU readbacks off once more: 0.81.1 and 0.81.2 left them on in settings that came from
+    # before 0.72 (load_settings applied the 0.72 entry last). It cannot tell those from a player
+    # who turned them on by hand: those tick the option again.
+    ('0.81.3', {'rb_hot': False}),
     # Fast GPU readbacks off again for everyone (#551): with them the game closed near the 6th
     # colossus (2 of 2 runs), without them 0 of 2 (42 loads). Temporary until the per-page check
     # is fixed; the option stays.
@@ -687,6 +691,7 @@ def start_event_log(log_dir, settings, env):
           'Frame generation: {} | Video memory use: {} | Far shadows: {} | Volume: {}%').format(
             words(FRAMEGEN, 'framegen', 'off'), words(VRAM_USE, 'vram_use', 'normal'),
             on_off(str(settings.get('shadow_reuse') or '0') != '0'), settings.get('volume') or '100'),
+        _('Leituras rápidas da GPU: {}', 'Fast GPU readbacks: {}').format(on_off(env.get('SOTC_RB_HOT') == '1')),
         _('Tela cheia: {} | Câmera pelo mouse: {} | Controle preferido: {} | Variáveis extras: {}',
           'Fullscreen: {} | Mouse camera: {} | Preferred controller: {} | Extra variables: {}').format(
             on_off(settings.get('fullscreen')), on_off(settings.get('mouse', True)),
@@ -889,8 +894,11 @@ def load_settings():
     # (DEFAULT_UPGRADES). A saved value would otherwise keep the old default for good.
     if saved:
         before = sotc_update.version_key(str(saved.get('settings_version') or '0'))
-        for version, values in DEFAULT_UPGRADES:
-            if before < sotc_update.version_key(version):
+        # Oldest first, so the newest default wins: in the list's order (newest first) settings
+        # from before 0.72, or a sotc.ini without a version, ended with 0.72's fast GPU readbacks
+        # on after 0.81.1 had turned them off (#561).
+        for version, values in sorted(DEFAULT_UPGRADES, key=lambda item: sotc_update.version_key(item[0])):
+            if before < sotc_update.version_key(version) <= sotc_update.version_key(VERSION):
                 settings.update(values)
     settings['settings_version'] = VERSION
     clear_shader_cache_after_update(settings)

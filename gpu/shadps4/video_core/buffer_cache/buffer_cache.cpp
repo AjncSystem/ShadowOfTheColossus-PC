@@ -1523,6 +1523,7 @@ void BufferCache::ApplyDownloads(std::span<const ReadbackItem> pending, const u8
         u64 size;
         bool checked; ///< the guard was checked against the heap's signature in this batch
         bool pieces;  ///< slot->pieces holds the heap's checked piece list
+        bool boot;    ///< the heap picked at boot (base and size are its first area)
     };
     std::array<Active, 8> active{};
     size_t active_count = 0;
@@ -1599,6 +1600,22 @@ void BufferCache::ApplyDownloads(std::span<const ReadbackItem> pending, const u8
         SotcStats::hg_piece[ok ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
         return ok;
     };
+    // sotc: a heap's memory is its piece list. The heap picked at boot was looked for only in
+    // [heap+0x28], +[heap+0x30] bytes: its first area, taken as long as the whole heap. The pieces
+    // it adds later lie anywhere in direct memory, and readbacks into those were not guarded: the
+    // cleared block headers of the ending's crash (eboot+0x49657, 28 Dec) were in them.
+    // SOTC_GUARD_BY_PIECES=0: the ranges as before.
+    static const bool by_pieces = [] {
+        const char* v = std::getenv("SOTC_GUARD_BY_PIECES");
+        return !(v && v[0] == '0');
+    }();
+    const auto touches = [&](GuardSlot& slot, bool pieces, VAddr base, u64 size) {
+        return std::any_of(pending.begin(), pending.end(), [&](const ReadbackItem& item) {
+            const VAddr end = item.addr + item.size;
+            return by_pieces && pieces ? slot.pieces->Overlaps(item.addr, end)
+                                       : item.addr < base + size && base < end;
+        });
+    };
     const auto signature_of = [&](VAddr heap) -> std::array<u64, 3> {
         return {heap_word(heap + 0x80), heap_word(heap + 0xa8), heap_word(heap + 0xc0)};
     };
@@ -1663,19 +1680,16 @@ void BufferCache::ApplyDownloads(std::span<const ReadbackItem> pending, const u8
                 }
             }
         }
-        bool touches_heap = false;
-        for (const auto& item : pending) {
-            touches_heap |= item.addr < heap_base + heap_size && heap_base < item.addr + item.size;
-        }
-        if (!touches_heap) {
-            continue;
-        }
         GuardSlot* slot = known;
         if (slot) {
+            const bool pieces = pieces_of(*slot);
+            if (!touches(*slot, pieces, heap_base, heap_size)) {
+                continue;
+            }
             if (!slot->used) {
                 slot->used.emplace(memory);
             }
-            active[active_count++] = {slot, heap_base, heap_size, false, pieces_of(*slot)};
+            active[active_count++] = {slot, heap_base, heap_size, false, pieces, false};
             continue;
         }
         for (auto& candidate : slots) {
@@ -1700,10 +1714,14 @@ void BufferCache::ApplyDownloads(std::span<const ReadbackItem> pending, const u8
         if (!slot) {
             continue;
         }
+        const bool pieces = pieces_of(*slot);
+        if (!touches(*slot, pieces, heap_base, heap_size)) {
+            continue;
+        }
         if (!slot->used) {
             slot->used.emplace(memory);
         }
-        active[active_count++] = {slot, heap_base, heap_size, false, pieces_of(*slot)};
+        active[active_count++] = {slot, heap_base, heap_size, false, pieces, true};
     }
     // The heap's guard, built again when its free tree changed (signature) since the last build
     const auto guard_of = [&](Active& a) -> BpeHeapGuard* {
@@ -1726,7 +1744,15 @@ void BufferCache::ApplyDownloads(std::span<const ReadbackItem> pending, const u8
             guard_of(active[a]);
         }
     }
+    // sotc: the heap whose pieces hold the write first. The first heap whose range held it was
+    // taken before, and the write went unguarded when it was between that heap's pieces, even
+    // inside a piece of another heap (the ranges span hundreds of MiB and overlap).
     const auto active_for = [&](VAddr addr, u64 size) -> Active* {
+        for (size_t a = 0; by_pieces && a < active_count; ++a) {
+            if (active[a].pieces && active[a].slot->pieces->Overlaps(addr, addr + size)) {
+                return &active[a];
+            }
+        }
         for (size_t a = 0; a < active_count; ++a) {
             if (addr < active[a].base + active[a].size && active[a].base < addr + size) {
                 return &active[a];
@@ -1874,6 +1900,24 @@ void BufferCache::ApplyDownloads(std::span<const ReadbackItem> pending, const u8
                         if (reported++ < 8) {
                             LOG_WARNING(Render, "BPE heap guard kept {:#x} bytes of heap metadata at {:#x}",
                                         kept, addr);
+                        }
+                        // sotc: metadata the old range left out: what this write would have broken
+                        const Active* a = active_for(addr, size);
+                        static u64 outside = 0;
+                        if (a && a->boot && by_pieces &&
+                            !(addr < a->base + a->size && a->base < addr + size) &&
+                            (++outside <= 64 || (outside & (outside - 1)) == 0)) {
+                            const u8* bytes = src + (addr - dst_addr);
+                            const bool zero = std::all_of(bytes, bytes + size,
+                                                          [](u8 value) { return value == 0; });
+                            std::fprintf(stderr,
+                                         "SOTC heap guard: %llu bytes of metadata kept outside the "
+                                         "first area, write %#llx+%#llx, GPU bytes %s (%llu so far)\n",
+                                         static_cast<unsigned long long>(kept),
+                                         static_cast<unsigned long long>(addr),
+                                         static_cast<unsigned long long>(size),
+                                         zero ? "all zero" : "not all zero",
+                                         static_cast<unsigned long long>(outside));
                         }
                     }
                     return;

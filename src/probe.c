@@ -124,8 +124,8 @@ static void *allocate_image(size_t size) {
 #endif
 #ifdef _WIN32
 /* sotc: SOTC_HEAP_WATCH=1 (#146): every 5 s, the engine's heaps (the table at image+0x2dfaab0,
- * indexed by heap id) with their 64 KiB page bitmaps (set bit = free page: +0x50 bitmap, +0x58
- * words, +0x60 pages; +0x30 bytes in use). The ending crashed when one bitmap had no free page
+ * indexed by heap id) and the 64 KiB page pools with their bitmaps (set bit = free page: +0x50
+ * bitmap, +0x58 words, +0x60 pages). The ending crashed when one bitmap had no free page
  * left (guest offset 0x1a371). Reads go through ReadProcessMemory, so a wrong guess is harmless. */
 static unsigned char *heap_watch_image;
 static int heap_read(uint64_t address, void *out, size_t size) {
@@ -154,10 +154,14 @@ static DWORD WINAPI heap_watch(void *unused) {
             fflush(stdout);
         }
         char line[2048]; int n=0, changed=0;
-        for (int i=0;i<HEAPS;++i) {
-            uint64_t bitmap=0, used=0, pages=0; uint32_t words=0;
-            if (!table[i] || !heap_read(table[i]+0x50,&bitmap,8) || !heap_read(table[i]+0x58,&words,4) ||
-                !heap_read(table[i]+0x60,&pages,8) || !heap_read(table[i]+0x30,&used,8)) continue;
+        /* The two 64 KiB page pools (0x1000000000 + 0xa0 * index, #558's crash dump): the bitmaps are
+         * theirs, not the heaps' (this printed nothing while it looked for them in the heaps).
+         * +0x74: the pool's own count of free pages, which can drift from the bitmap. */
+        for (int i=1;i<=2;++i) {
+            const uint64_t pool=0x1000000000ull+0xa0u*(unsigned)i;
+            uint64_t bitmap=0, pages=0; uint32_t words=0, tally=0;
+            if (!heap_read(pool+0x50,&bitmap,8) || !heap_read(pool+0x58,&words,4) ||
+                !heap_read(pool+0x60,&pages,8) || !heap_read(pool+0x74,&tally,4)) continue;
             if (!bitmap || !words || words>(1u<<20) || pages>(uint64_t)words*64) continue;
             uint64_t free_pages=0, chunk[512];
             for (uint32_t w=0;w<words;w+=512) {
@@ -168,10 +172,16 @@ static DWORD WINAPI heap_watch(void *unused) {
             if (free_pages==UINT64_MAX) continue;
             if (free_pages!=last_free[i]) changed=1;
             last_free[i]=free_pages;
-            if (n<(int)sizeof(line)-80)
-                n+=snprintf(line+n,sizeof(line)-n," h%d %llu/%llu MB free (in use %llu MB)",i,
-                            (unsigned long long)(free_pages>>4),(unsigned long long)(pages>>4),
-                            (unsigned long long)(used>>20));
+            n+=snprintf(line+n,sizeof(line)-n," pool%d %llu of %llu pages free (its count %u)",i,
+                        (unsigned long long)free_pages,(unsigned long long)pages,tally);
+        }
+        /* The heaps that grow in 1 MiB pieces: +0x30 size, +0x58 pieces, +0xd0 the 1 MiB unit. */
+        for (int i=1;i<HEAPS && n<(int)sizeof(line)-80;++i) {
+            uint64_t size=0, pieces=0, unit=0;
+            if (!table[i] || !heap_read(table[i]+0x30,&size,8) || !heap_read(table[i]+0x58,&pieces,8) ||
+                !heap_read(table[i]+0xd0,&unit,8) || unit!=0x100000 || !size || pieces>4096) continue;
+            n+=snprintf(line+n,sizeof(line)-n," h%d %llu MB (%llu in pieces)",i,
+                        (unsigned long long)(size>>20),(unsigned long long)pieces);
         }
         if (n && (changed || tick%12==0)) { printf("SOTC HEAPS%s\n",line); fflush(stdout); }
     }

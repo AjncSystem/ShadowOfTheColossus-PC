@@ -11,6 +11,7 @@
 #include <windows.h>
 #undef near
 #else
+#include <sys/uio.h>
 #include <ucontext.h>
 #include <unistd.h>
 #endif
@@ -29,6 +30,18 @@ std::atomic<std::uint64_t> head{0};
 std::array<Entry, 256> hits;
 std::atomic<std::uint64_t> hits_head{0};
 constexpr std::uint64_t Pattern = 0x0000005300000000ull;
+
+bool ReadSafely(std::uint64_t address, std::uint64_t* out) {
+#ifdef _WIN32
+    SIZE_T done = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), out,
+                             sizeof(*out), &done) &&
+           done == sizeof(*out);
+#else
+    iovec local{out, sizeof(*out)}, remote{reinterpret_cast<void*>(address), sizeof(*out)};
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == ssize_t(sizeof(*out));
+#endif
+}
 
 void Push(std::array<Entry, Size>& r, std::atomic<std::uint64_t>& h, const Entry& e) {
     r[h.fetch_add(1, std::memory_order_relaxed) % r.size()] = e;
@@ -110,17 +123,19 @@ extern "C" void bbgpu_dump_guest_writes(void* ucontext) {
 #ifdef _WIN32
     // The loader passes EXCEPTION_POINTERS (see signal_context.cpp).
     const CONTEXT* c = static_cast<const EXCEPTION_POINTERS*>(ucontext)->ContextRecord;
-    const std::uint64_t regs[] = {c->Rax, c->Rbx, c->Rcx, c->Rdx, c->Rsi, c->Rdi, c->R14, c->R15};
+    const std::uint64_t regs[] = {c->Rax, c->Rbx, c->Rcx, c->Rdx, c->Rsi, c->Rdi, c->R14, c->R15,
+                                  c->R12, c->R13};
 #else
     const auto* uc = static_cast<const ucontext_t*>(ucontext);
     const auto* g = uc->uc_mcontext.gregs;
     const std::uint64_t regs[] = {std::uint64_t(g[REG_RAX]), std::uint64_t(g[REG_RBX]),
                                   std::uint64_t(g[REG_RCX]), std::uint64_t(g[REG_RDX]),
                                   std::uint64_t(g[REG_RSI]), std::uint64_t(g[REG_RDI]),
-                                  std::uint64_t(g[REG_R14]), std::uint64_t(g[REG_R15])};
+                                  std::uint64_t(g[REG_R14]), std::uint64_t(g[REG_R15]),
+                                  std::uint64_t(g[REG_R12]), std::uint64_t(g[REG_R13])};
 #endif
-    const char* names[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r14", "r15"};
-    for (int i = 0; i < 8; ++i) {
+    const char* names[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r14", "r15", "r12", "r13"};
+    for (int i = 0; i < 10; ++i) {
         std::fprintf(stderr, "Write log: %s=%#llx\n", names[i], (unsigned long long)regs[i]);
     }
     const char* sources[] = {"backing",      "WriteData",           "fence",
@@ -133,6 +148,7 @@ extern "C" void bbgpu_dump_guest_writes(void* ucontext) {
                            : e.source == 11 ? "buffer readback"
                            : e.source == 12 ? "fence/label"
                            : e.source == 13 ? "image download"
+                           : e.source == 10 ? "buffer readback (heap guard) or backing"
                            : e.source == 20 ? "replace from CPU"
                            : "backing (other)",
                      (unsigned long long)e.address,
@@ -146,8 +162,11 @@ extern "C" void bbgpu_dump_guest_writes(void* ucontext) {
     // The block the guest read (rax) and all logged writes into it or its neighbours.
     const std::uint64_t block = regs[0];
     for (std::uint64_t at = block - 0x30; at < block + 0x60; at += 8) {
+        // sotc: rax can be garbage: a direct read here would fault inside the crash handler.
         std::uint64_t value = 0;
-        std::memcpy(&value, reinterpret_cast<const void*>(at), 8);
+        if (block < 0x10000 || !ReadSafely(at, &value)) {
+            continue;
+        }
         std::fprintf(stderr, "Write log: [%#llx] = %#llx\n", (unsigned long long)at,
                      (unsigned long long)value);
     }
@@ -170,8 +189,25 @@ extern "C" void bbgpu_dump_guest_writes(void* ucontext) {
             }
         }
     }
-    // Writes that cover the chunk header the guest read (rax..rax+0x40) or the registers.
     const std::uint64_t n = head.load();
+    // sotc: the writes over the heap block header each register points at or just after, newest
+    // first: who broke a header the game's heap reads (rbx, r12 and r13 in the free at 0x495e0).
+    for (int k = 0; k < 10; ++k) {
+        const std::uint64_t r = regs[k];
+        if (r < 0x100000000ull || r >= 0x10000000000ull) {
+            continue;
+        }
+        int covering = 0;
+        for (std::uint64_t i = n; i-- > (n > Size ? n - Size : 0) && covering < 16;) {
+            const Entry& e = ring[i % Size];
+            if (e.address < r + 0x10 && e.address + e.size > r - 0x10) {
+                print(e, names[k]);
+                ++covering;
+            }
+        }
+        std::fprintf(stderr, "Write log: %s: %d logged writes cover its header\n", names[k], covering);
+    }
+    // Writes that cover the chunk header the guest read (rax..rax+0x40) or the registers.
     int shown = 0;
     for (std::uint64_t i = n; i-- > (n > Size ? n - Size : 0) && shown < 64;) {
         const Entry& e = ring[i % Size];

@@ -144,6 +144,12 @@ std::function<bool(VAddr)> g_restore_page;
 // needs the memory just under it to stay accessible.
 constexpr u64 GuestStackMargin = 16_KB;
 
+/// sotc: whether the page belongs to a registered guest stack (logs).
+static bool IsGuestStackPage(VAddr page) {
+    std::shared_lock lk{g_guest_stacks_mutex};
+    return g_guest_stacks.find(page) != g_guest_stacks.end();
+}
+
 void RegisterGuestStack(VAddr address, u64 size) {
     if (size == 0) {
         return;
@@ -357,8 +363,44 @@ struct PageManager::Impl {
         end = std::min(end, VAddr{1} << ADDRESS_BITS) - 1;
         const size_t start_page = begin >> PM_PAGE_BITS;
         const size_t end_page = end >> PM_PAGE_BITS;
-        cached_pages.reserve(start_page, end_page);
+        // sotc: the locks first: a page state another thread can see always has its lock.
         locks.reserve(start_page, end_page);
+        cached_pages.reserve(start_page, end_page);
+    }
+
+    /// sotc: before Update: names the page, its counters and the caller when the update is about
+    /// to take a counter below zero. The assertion in Update still stops the game right after.
+    static void ReportUnderflow(const PageState& state, u64 page, const char* source,
+                                PageOp write_op, bool update_write, PageOp read_op,
+                                bool update_read) {
+        const bool write = update_write && write_op == PageOp::Untrack &&
+                           state.num_write_watchers == 0;
+        const bool read = update_read && read_op == PageOp::Untrack &&
+                          state.num_read_watchers == 0;
+        if (!write && !read) [[likely]] {
+            return;
+        }
+        std::string where;
+#ifdef _WIN64
+        void* frames[16]{};
+        const u32 count = CaptureStackBackTrace(1, 16, frames, nullptr);
+        for (u32 i = 0; i < count; ++i) {
+            where += fmt::format(" {:#x}", reinterpret_cast<u64>(frames[i]) - ImageBaseAddress());
+        }
+#endif
+        const VAddr address = page << PM_PAGE_BITS;
+        std::fprintf(stderr,
+                     "SOTC watchers: %s%s counter of page %#llx would go below zero (%s; write %u, "
+                     "read %u); stack (image offsets):%s\n",
+                     write ? "write" : "", read ? (write ? "+read" : "read") : "",
+                     static_cast<unsigned long long>(address), source, state.num_write_watchers,
+                     state.num_read_watchers, where.c_str());
+        std::fflush(stderr);
+        // These two take locks: after the line above is safely out.
+        std::fprintf(stderr, "SOTC watchers: guest stack %d, mapped %d\n",
+                     int(IsGuestStackPage(address)),
+                     int(rasterizer->IsMapped(address, PM_PAGE_SIZE)));
+        std::fflush(stderr);
     }
 
     void UpdatePageWatchers(VAddr addr, u64 size, PageOp write_op) {
@@ -407,6 +449,7 @@ struct PageManager::Impl {
             }
 
             // Apply the change to the page state
+            ReportUnderflow(*state, page, "image", write_op, true, PageOp::None, false);
             const auto new_perms = state->Update(write_op);
             if (new_perms != perms) [[unlikely]] {
                 // If the protection changed add pending (un)protect action
@@ -445,6 +488,20 @@ struct PageManager::Impl {
         const u64 page_start = bounds.start_word * PAGES_PER_WORD + bounds.start_page;
         const u64 page_end = bounds.end_word * PAGES_PER_WORD + bounds.end_page + 1;
 
+        // sotc: the map notifications run after the runtime's lock is dropped, one thread can run
+        // another's (flush_hooks): the game can use memory in a 16 MiB block that has no page
+        // states yet. The pages below were skipped then, their watchers not counted, while the
+        // region's bits changed; the notification's own invalidation then took a counter that was
+        // still zero below zero. A region is one such block: created here when missing.
+        if (!cached_pages.find(base_page)) [[unlikely]] {
+            EnsurePages(base_addr, base_addr + HIGHER_PAGE_SIZE);
+            static std::atomic<u32> early{0};
+            if (early.fetch_add(1, std::memory_order_relaxed) < 32) {
+                std::fprintf(stderr, "SOTC watchers: region %#llx tracked before it was mapped\n",
+                             static_cast<unsigned long long>(base_addr));
+            }
+        }
+
         Core::MemoryPermission perms{};
         u64 range_begin = base_page + page_start;
         u64 range_pages = 0;
@@ -475,6 +532,8 @@ struct PageManager::Impl {
             // Apply the change to the page state
             const bool update_write = write_op != PageOp::None && write_mask.GetPage(page);
             const bool update_read = read_op != PageOp::None && read_mask.GetPage(page);
+            ReportUnderflow(*state, base_page + page, "buffer region", write_op, update_write,
+                            read_op, update_read);
             const auto new_perms = state->Update(write_op, update_write, read_op, update_read);
 
             if (new_perms != perms) [[unlikely]] {

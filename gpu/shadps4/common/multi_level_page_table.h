@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <array>
+#include <mutex>
 #include <vector>
 #include "common/object_pool.h"
 #include "common/spin_lock.h"
@@ -30,27 +32,35 @@ public:
     [[nodiscard]] Entry* find(size_t page) {
         const size_t l1_page = page >> L2_BITS;
         const size_t l2_page = page & (NUM_L1_ENTRIES - 1);
-        if (!top_level[l1_page]) [[unlikely]] {
+        L1Page* const l1 = __atomic_load_n(&top_level[l1_page], __ATOMIC_ACQUIRE);
+        if (!l1) [[unlikely]] {
             return nullptr;
         }
-        return &(*top_level[l1_page])[l2_page];
+        return &(*l1)[l2_page];
     }
 
     [[nodiscard]] const Entry* find(size_t page) const {
         const size_t l1_page = page >> L2_BITS;
         const size_t l2_page = page & (NUM_L1_ENTRIES - 1);
-        if (!top_level[l1_page]) [[unlikely]] {
+        L1Page* const l1 = __atomic_load_n(&top_level[l1_page], __ATOMIC_ACQUIRE);
+        if (!l1) [[unlikely]] {
             return nullptr;
         }
-        return &(*top_level[l1_page])[l2_page];
+        return &(*l1)[l2_page];
     }
 
+    /// sotc: any thread. Two at once could both create the same block (the entries changed through
+    /// the first one were lost), or get the same storage from the pool for two blocks.
     void reserve(size_t start_page, size_t end_page) {
         const size_t start_l1_page = start_page >> L2_BITS;
         const size_t end_l1_page = end_page >> L2_BITS;
         for (size_t l1_page = start_l1_page; l1_page <= end_l1_page; ++l1_page) {
+            if (__atomic_load_n(&top_level[l1_page], __ATOMIC_ACQUIRE)) {
+                continue;
+            }
+            std::scoped_lock lock{reserve_mutex};
             if (!top_level[l1_page]) {
-                top_level[l1_page] = page_alloc.Create();
+                __atomic_store_n(&top_level[l1_page], page_alloc.Create(), __ATOMIC_RELEASE);
             }
         }
     }
@@ -85,6 +95,7 @@ private:
     std::vector<L1Page*> top_level{};
     mutable std::vector<Common::SpinLock> top_locks{};
     Common::ObjectPool<L1Page> page_alloc;
+    std::mutex reserve_mutex;
 };
 
 } // namespace Common

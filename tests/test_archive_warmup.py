@@ -42,6 +42,33 @@ def compute():
 
 
 class ArchiveTest(unittest.TestCase):
+    def test_automatic_prelaunch(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        try:
+            import sotc
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as temp, \
+             mock.patch.dict(os.environ, {'SOTC_USER_DIR': temp}, clear=True), \
+             mock.patch.object(sys, 'argv', ['play']), \
+             mock.patch('subprocess.run') as run, mock.patch('builtins.print'):
+            run.return_value.returncode = 0
+            sotc.prepare_pipelines(Path('game'))
+            self.assertEqual(run.call_args.args[0][-4:], ['game', '--compile', '--all-layouts', '--reuse'])
+            os.environ['SOTC_WARMUP_ONLY'] = '1'
+            sotc.prepare_pipelines(Path('game'))
+            run.assert_called_once()
+            del os.environ['SOTC_WARMUP_ONLY']
+            os.environ['SOTC_DRIVER_CACHE'] = '0'
+            sotc.prepare_pipelines(Path('game'))
+            run.assert_called_once()
+
+    def test_vertex_only_manifest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'graphics.bin'
+            write_graphics(path, {(1, 0): (b'depth', [(1, bytes(24), bytes(8))])})
+            self.assertEqual(struct.unpack_from('<4sIIQII', path.read_bytes()), (b'SGW1', 1, 4, 1, 24, 8))
+
     def test_preflight_reuse_and_invalidation(self):
         with tempfile.TemporaryDirectory() as temp:
             port = Path(temp)
@@ -80,6 +107,11 @@ class ArchiveTest(unittest.TestCase):
                 os.environ['SOTC_DRIVER_TAG'] = 'changed'
                 archive_warmup.main()
                 self.assertEqual(len(calls), 16)
+                os.environ['SOTC_GPU_VENDOR'] = '1002'
+                archive_warmup.main()
+                self.assertEqual(len(calls), 24)
+                archive_warmup.main()
+                self.assertEqual(len(calls), 24)
                 cache.write_bytes(bytes(4))
                 marker.unlink()
                 run.side_effect = lambda *args, **kwargs: None

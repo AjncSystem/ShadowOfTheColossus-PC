@@ -136,6 +136,26 @@ def merged_source(game, update, out):
     return merged
 
 
+def prepare_pipelines(game):
+    if (os.getenv('SOTC_WARMUP_ONLY') == '1' or '--software' in sys.argv
+            or os.getenv('SOTC_DRIVER_CACHE') == '0'):
+        return
+    script = SCRIPTS / 'archive_warmup.py'
+    if not script.is_file():
+        script = PORT / 'tools' / script.name
+    role = ['--script'] if getattr(sys, 'frozen', False) else []
+    print('Preparing graphics and compute pipelines...', flush=True)
+    result = subprocess.run([sys.executable, *role, str(script), str(game),
+                             '--compile', '--all-layouts', '--reuse'],
+                            stdin=subprocess.DEVNULL, creationflags=no_console())
+    if result.returncode:
+        print('Pipeline preparation failed. Continuing with runtime compilation.', file=sys.stderr)
+    else:
+        os.environ.setdefault('SOTC_WAIT_PRELOAD', '1')
+        os.environ.setdefault('SOTC_DRIVER_CACHE_PERIODIC', '0')
+        os.environ.setdefault('SOTC_DRIVER_CACHE_IDLE_SAVE', '0')
+
+
 def main():
     load_ini()
     env = os.environ
@@ -240,6 +260,7 @@ def main():
     user = Path(env.get('SOTC_USER_DIR', DATA / 'user')).resolve()
     user.mkdir(parents=True, exist_ok=True)
     env.setdefault('BB_GPU_USER_DIR', str(user))
+    prepare_pipelines(game)
     # Controls: key.<input>= / pad.<input>= lines of sotc.ini remap keys and buttons (src/runtime_pad.c).
     env.setdefault('BB_CONFIG', str(DATA / 'sotc.ini'))
     command = [str(probe), str(out / 'boot-linked.bin'), '--content-profile', str(out / 'content.bin'),

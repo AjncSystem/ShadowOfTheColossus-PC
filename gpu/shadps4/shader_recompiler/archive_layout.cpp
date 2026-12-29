@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "shader_recompiler/archive_layout.h"
+#include "shader_recompiler/info.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
-#include "shader_recompiler/archive_layout.h"
-#include "shader_recompiler/info.h"
+#include <string>
+#include <vector>
 
 namespace Shader {
 // During archive preflight, the engine has not populated the material tables.
-// Infer stream roles from their relative positions. All addresses are placeholders,
-// used only for shader specialization. No draw or dispatch uses these descriptors.
+// Infer stream roles from their relative positions. All addresses are
+// placeholders, used only for shader specialization. No draw or dispatch uses
+// these descriptors.
 static void EstimateMaterialBuffers(Info& info) {
     static const int variant = [] {
         const auto* s = std::getenv("SOTC_ARCHIVE_LAYOUT");
@@ -285,7 +288,444 @@ static void EstimateMaterialBuffers(Info& info) {
     }
 }
 
+// Try ordered stream families as well as offsets. SRT offsets move when a
+// material gains textures, while the order of its vertex streams is stable.
+// Positive values denote raw float records by stride. Negative values are
+// typed streams. Only run the additional trials for compatible table sizes.
+static void TryStreamFamilies(Info& info) {
+    if (archive_trial && archive_trial < 8)
+        return;
+    static const int group = [] {
+        const char* s = std::getenv("SOTC_ARCHIVE_LAYOUT");
+        return s ? std::clamp(std::atoi(s), 0, 3) : 0;
+    }();
+    auto& flat = info.FlatBuf();
+    std::vector<u32> slots;
+    for (const auto& b : info.buffers) {
+        const u32 slot = b.sharp_fetch.offsets[0];
+        if (!b.IsSpecial() && slot + 4 <= flat.size() &&
+            (archive_particle.role ||
+             b.sharp_fetch.summary == decltype(b.sharp_fetch.summary)::SingleLoad))
+            slots.push_back(slot);
+    }
+    std::ranges::sort(slots);
+    const auto n = slots.size();
+    const auto images = info.images.size();
+    const u32 first = n ? slots.front() : UINT32_MAX;
+    const u32 last = n ? slots.back() : 0;
+    const bool vertex = info.sw_stage == SwStage::Vertex;
+    const bool compute = info.sw_stage == SwStage::Compute;
+    enum Stream : int {
+        Position = -1,
+        Normal = -2,
+        Tangent = -3,
+        Constant = -4,
+        UV = -5,
+        Color = -6,
+        Instance = -7,
+        Index = -8,
+        Short = -9,
+        Pair = -10,
+        Vector = -11,
+        Range = -12,
+        Bytes = -13
+    };
+    u32 trials = 0;
+    const auto attempt = archive_trial - 8;
+    auto streams = [&](std::initializer_list<int> layout) {
+        if (layout.size() != n || trials++ != attempt)
+            return;
+        size_t index = 0;
+        for (int type : layout) {
+            const auto slot = slots[index++];
+            auto b = AmdGpu::Buffer::Placeholder(4096);
+            auto assign = [&](u32 stride, u32 format, u32 number, u32 swizzle) {
+                b.stride = stride;
+                b.data_format = format;
+                b.num_format = number;
+                b.mtype = type > 0 || type == Index || type == Range ? 3 : 4;
+                b.dst_sel_x = swizzle & 7;
+                b.dst_sel_y = (swizzle >> 3) & 7;
+                b.dst_sel_z = (swizzle >> 6) & 7;
+                b.dst_sel_w = (swizzle >> 9) & 7;
+            };
+            switch (type) {
+            case Position:
+                assign(12, 13, 7, 0x3ac);
+                break;
+            case Normal:
+                assign(4, 10, 0, 0xfac);
+                break;
+            case Tangent:
+                assign(8, 12, 7, 0xfac);
+                break;
+            case Constant:
+                assign(0, 10, 0, 0xfac);
+                break;
+            case UV:
+                assign(4, 5, 7, 0x22c);
+                break;
+            case Color:
+                assign(4, 9, 0, 0xfac);
+                break;
+            case Instance:
+                assign(12, 13, 4, 0x1ac);
+                break;
+            case Index:
+                assign(4, 4, 4, 4);
+                break;
+            case Short:
+                assign(2, 2, 4, 4);
+                break;
+            case Pair:
+                assign(8, 11, 7, 0x22c);
+                break;
+            case Vector:
+                assign(16, 14, 7, 0xfac);
+                break;
+            case Range:
+                assign(8, 11, 4, 0x2c);
+                break;
+            case Bytes:
+                assign(16, 1, 4, 4);
+                break;
+            default:
+                assign(type, 4, 7, 0x204);
+            }
+            if (compute && first == 0) {
+                if (type == Vector && (slot == 8 || slot == 16 || slot == 24 || slot == 20))
+                    b.mtype = slot == last && slot != 20 ? 4 : 3;
+                if (type == Pair || (type == Vector && slot == 24 && n == 8))
+                    b.mtype = 3;
+                if (slot == 0 && type == Index)
+                    b.mtype = 4;
+            }
+            if (compute && first == 22 && slot >= 83 && n == 13)
+                b.mtype = 3;
+            if (compute && type == Short && n == 3)
+                b.mtype = 3;
+            std::memcpy(flat.data() + slot, &b, sizeof(b));
+        }
+    };
+    const int normal = group >= 2 ? Tangent : Normal;
+    const int index = group & 1 ? Index : Short;
+    if (vertex) {
+        if (first == 18)
+            streams({32});
+        if (first == 0 || first == 20) {
+            streams({Position, Normal});
+            streams({Position, Normal, Pair});
+            streams({Position, Normal, Pair, Pair});
+        } else if (first == 22 || first == 24 || first == 26 || first == 28 || first == 30 ||
+                   first == 32) {
+            const bool instanced = (first == 24 && (last == 57 || last == 61 || last == 68 ||
+                                                    last == 70 || last == 76 || last == 81)) ||
+                                   first >= 28 || (first == 26 && last == 69);
+            if (first == 32 && n >= 8) {
+                streams({Short, Position, Normal, UV, Color, Color, 128, Instance, Index});
+                streams({Short, Position, normal, UV, UV, Color, Color, 128, Instance, Index});
+                streams({Short, Position, UV, Color, Color, 128, Instance, Index});
+            }
+            if (instanced) {
+                streams({Position, Normal, UV, Color, Color, 128, Instance});
+                streams({Position, Color, 128, Instance});
+                streams({Position, UV, Color, 128, Instance});
+                streams({Position, UV, Color, Color, 128, Instance});
+                streams({Position, normal, UV, Color, Color, 128, Instance});
+                streams({Position, normal, UV, UV, Color, Color, 128, Instance});
+                streams({Position, Constant, UV, UV, Color, Color, 128, Instance});
+                streams({Position, Normal, UV, Constant, Color, Color, 128, Instance});
+                streams({Position, UV, Color, Color, Position, 128, Instance});
+                streams({Position, Normal, UV, Color, Color, Position, 32, 128, Instance});
+            } else {
+                if (first == 22) {
+                    streams({Position, UV, 128});
+                    streams({Position, UV, Color, Color, 128});
+                    streams({Position, 80});
+                    streams({Position, 112, 4});
+                    streams({Position, Constant, 128});
+                    streams({Position, Color, Position, 128});
+                    streams({Position, UV, Color, Position, 128});
+                    streams({Position, Normal, UV, Constant, 128});
+                    streams({Position, UV, Color, Color, UV, 128});
+                    streams({Position, UV, Color, Color, Position, 128});
+                    streams({Position, Constant, UV, Color, Color, 128});
+                    streams({Position, Constant, UV, UV, Color, Color, 128});
+                    streams({Position, Normal, UV, UV, Color, Color, 128});
+                }
+                streams({Position, Normal, UV, 128});
+                streams({Position, UV, Color, 128});
+                streams({Position, Normal, UV, Color, Color, 128});
+                streams({Position, Normal, UV, Color, Color, Position, 128});
+                streams({Position, Constant, UV, Color, Color, Position, 128});
+                if (first >= 24) {
+                    streams({Position, Tangent, UV, Color, Color, Position, 128});
+                    streams({Position, Tangent, UV, 32, 80});
+                    streams({Position, normal, Normal, UV, 128});
+                    streams({Position, normal, Normal, UV, UV, 128});
+                    streams({Position, normal, Normal, UV, Color, Color, Position, 128});
+                    streams({Position, normal, Normal, UV, UV, Color, Color, Position, 128});
+                    streams({Position, normal, Normal, UV, Constant, Color, Color, Position, 128});
+                    const int block = first == 24 ? 128 : 80;
+                    streams({Position, Normal, Normal, UV, Color, 32, block});
+                    streams({Position, Tangent, Normal, UV, Color, 32, block});
+                    streams({Position, Normal, Constant, UV, Color, 32, block});
+                    streams({Position, Normal, Constant, UV, Color, Color, Position, 32, block});
+                    streams({Position, normal, Normal, UV, Color, Color, Position, 32, block});
+                }
+            }
+        } else if (first == 36)
+            streams({60, 8, 100, Index});
+        else if (first == 52)
+            streams({128, Position, Color, Tangent, Position, Position, Tangent, Position, UV,
+                     Tangent});
+        else if (first == 68)
+            streams({64});
+    } else if (!compute) {
+        if (first >= 100) {
+            streams({288});
+            streams({80, 288});
+            streams({288, Short});
+            streams({288, 128, Short});
+        } else if (first == 68)
+            streams({176});
+        else if (first == 27 || first == 22 || first == 26)
+            streams({80});
+        else if (first == 28)
+            streams({32});
+        else if (first == 36)
+            streams({64});
+    } else if (archive_particle.role) {
+        // Some emit programs fetch their counters before their emitter table.
+        // Order by address, then vary trailing padding in dword increments.
+        const int width = archive_particle.particle;
+        const int input = archive_particle.role == 2 ? 12 : width;
+        const int emitter = archive_particle.emitter;
+        const int padded = emitter + 4 * group;
+        if (archive_particle.role == 1) {
+            streams({padded, 4, 12, 8, 4});
+        } else if (first == 20 || first == 22) {
+            const int output = group == 0 ? 92 : width;
+            streams(
+                {Bytes, Short, Position, 128, Index, padded, 12, Constant, 4, 4, 100, 8, width, 4});
+            streams({Bytes, Short, Position, Color, 128, Index, padded, 12, 4, 4, 4, 100, 8, width,
+                     4, 60});
+            streams({Bytes, Short, Position, Color, Color, Position, 128, Index, emitter + 8, 12,
+                     Constant, 4, 4, 100, 8, 68, output, 4, 60});
+            streams(
+                {Bytes, Position, Color, 128, Index, padded, input, 4, 4, 100, 8, width, 4, 60});
+            streams({Bytes, Position, 128, Index, padded, input, 4, 4, 100, 8, width, 4, 60});
+        } else {
+            streams({Bytes, Index, emitter, input, 4, 4, 100, 8, width, 4});
+            streams({Bytes, Index, emitter, input, 4, 4, 100, 8, width + 16, 4, 60});
+            streams({Index, emitter, input, 4, 4, 100, 8, std::max(width - 12, 4), 4, 60});
+            streams({Index, emitter + 12, input, 4, 4, 100, 8, 68, 64, 4, 60});
+            streams({Bytes, Index, emitter, input, 4, 4, width, 4, 112, 4, 32});
+        }
+    } else {
+        if (first == 0) {
+            streams({32, 64, 64, Index, Index, Vector});
+            streams({4, Index, Position, Color, 4});
+            streams({8, 8, 4, Vector});
+            streams({64, Pair, 32, Vector, Vector});
+            streams({4, 16, 4, 16});
+            streams({Index, Vector, Vector, Vector});
+            streams({Index, Vector, 80, Vector, 80, Vector});
+            streams({Index, Vector, Vector, 80, 80, Vector, 80, Vector});
+            streams({4, 4, 80, 4, 80});
+        } else if (first == 8) {
+            streams({80});
+            streams({Index, 80});
+            streams({Vector});
+        } else if (first >= 20 && first <= 27 && n >= 6) {
+            streams({128, 16, index, Position, 16, Index});
+            streams({128, 16, index, Position, normal, 8, 16, 4});
+            streams({128, 4, Index, Position, Position, normal, Range, 4});
+            streams({128, 4, Index, Position, Position, normal, Index, Range, 4});
+            streams({128, 8, Index, Position, Position, Color, 4});
+            streams({128, 4, Index, Position, Position, 4, 16, 4, 12, 4, 8});
+            streams({Short, Position, 128, Index, Index, Index});
+            streams({128, 4, 16, 8, 8, index, Position, 80, 4, 4});
+            streams({128, 4, 16, 8, 8, index, Position, Instance, 80, 4, 4});
+            streams({128, 4, Index, 4, Position, Color, Color, normal, UV, Position, Position,
+                     Tangent, Position});
+            streams({128, Range, Index, Position, Tangent, Position, Position, Tangent, Position,
+                     Color, Color, UV, normal, 4, 64});
+            streams({128, Range, Index, Position, Tangent, Position, Position, Tangent, Position,
+                     Color, Color, UV, normal, Instance, 4, 64});
+        } else {
+            if (first == 26)
+                streams({Pair});
+            streams({32, Pair, 64, Index, Index, Index, Index, Vector});
+            streams({32, 64, 64, Index, Index, Vector});
+            streams({128, 4, Index, Position, Tangent, Position, Index});
+            if (n == 1) {
+                streams({first == 72                 ? int(UV)
+                         : first == 71               ? 24
+                         : first == 18 && images > 5 ? 224
+                                                     : 16});
+            } else if (n == 2)
+                streams({first >= 100 ? 160 : 288, 4});
+            else if (n == 3) {
+                streams({32, 32, 4});
+                streams({80, Index, 176});
+                streams({288, Short, 4});
+            } else if (n == 4) {
+                streams({32, 4, 4, Index});
+                streams({288, 160, 4, 4});
+                streams({288, 4, 68, 80});
+            }
+        }
+    }
+    // Image classes: unsigned scalar/byte/pair, array, volume and RG16 joints.
+    std::string pattern;
+    if (vertex) {
+        if ((first == 26 && last == 86) || first == 28 || (first == 24 && last == 111) ||
+            (first == 26 && (last == 94 || last == 115)))
+            pattern = "g";
+        else if (trials)
+            pattern = ".";
+    } else if (!compute) {
+        if (images >= 10 && last >= 150) {
+            pattern.assign(images, '.');
+            pattern[images - 7] = 'a';
+            pattern[images - 5] = 'a';
+            if (last == 258)
+                pattern = "........yaa.....";
+            if (last == 168)
+                pattern = "..a..aaycav";
+        } else if (images == 10)
+            pattern = ".u..uuuubj";
+        else if (images == 9)
+            pattern = ".ubj.uuuu";
+        else if (images == 8)
+            pattern = first == 111 ? ".uv.u.uu" : first == 119 ? ".uvb.uuu" : ".b.cuuuu";
+        else if (images == 4 && first == 68)
+            pattern = ".uu.";
+        else if (images && images <= 4 && first == UINT32_MAX) {
+            pattern.assign(images, '.');
+            pattern.back() = 'v';
+            if (images <= 2 && group == 0)
+                pattern.assign(images, '.');
+            if (images == 3 && group >= 2)
+                pattern = ".a.";
+            if (images == 3 && group == 1 && !attempt)
+                pattern = "v..";
+        }
+    } else if (archive_particle.role) {
+        if (images == 3)
+            pattern = group < 2 ? ".j." : "..j";
+        if (images == 3 && !(group & 1))
+            pattern = "...";
+        if (images == 2 && group >= 2)
+            pattern = ".j";
+    } else {
+        switch (images) {
+        case 1:
+            pattern = first == 8 && n == 1                  ? (group >= 2 ? "a" : "v")
+                      : first == 24                         ? "g"
+                      : first == 37 && n == 3 && group >= 2 ? "y"
+                      : first == 26 && n == 4               ? "x"
+                      : group >= 2                          ? "a"
+                                                            : ".";
+            break;
+        case 2:
+            pattern = n ? ".." : "jj";
+            break;
+        case 3:
+            pattern = n >= 10 ? "..a" : n ? ".u." : ".vv";
+            break;
+        case 4:
+            pattern = "..a.";
+            break;
+        case 5:
+            pattern = !info.buffers.empty() ? ".u..." : group >= 2 ? "uuu.." : "..b..";
+            break;
+        case 6:
+            pattern = n == 2 ? ".v.xav" : "aaca..";
+            break;
+        case 7:
+            pattern = n ? ".b....." : ".j..j..";
+            break;
+        case 8:
+            pattern = ".vvvaxca";
+            break;
+        case 9:
+            pattern = ".vvvaaxca";
+            break;
+        case 12:
+            pattern = "b..uu....u..";
+            break;
+        }
+    }
+    if (!pattern.empty() && !trials)
+        trials = 1;
+    archive_extra_trials = std::max(archive_extra_trials, trials);
+    if (attempt >= trials && (compute || vertex || !trials))
+        return;
+    for (size_t i = 0; i < images; ++i) {
+        const auto& desc = info.images[i];
+        const u32 slot = desc.sharp_fetch.offsets[0];
+        if (slot + 8 > flat.size())
+            continue;
+        auto image = AmdGpu::Image::Null(desc.is_depth);
+        char type = i < pattern.size() ? pattern[i] : '.';
+        if (compute && !archive_particle.role) {
+            if (images == 7 && i == 6 && group >= 2)
+                type = 'r';
+            if (first == 26 && n == 1)
+                type = 'p';
+            if ((images == 6 && n == 4 && i >= 4) || (images == 12 && (i == 8 || i == 11)))
+                type = 't';
+        }
+        if (type == 'r' || type == 'p' || type == 't') {
+            image.dst_sel_w = 0;
+            if (type != 't')
+                image.dst_sel_z = 0;
+            if (type == 'r')
+                image.dst_sel_y = 0;
+        }
+        if (type == 'c')
+            image.type = u64(AmdGpu::ImageType::Cube);
+        if (type == 'a' || type == 'v' || type == 'x' || type == 'y') {
+            image.type =
+                u64(type == 'a' ? AmdGpu::ImageType::Color2DArray : AmdGpu::ImageType::Color3D);
+            image.depth = 3;
+        }
+        if (type == 'u' || type == 'j' || type == 'b' || type == 'x' || type == 'y' ||
+            type == 'g') {
+            bool pair = type == 'j' || type == 'y' || type == 'g';
+            image.num_format = 4;
+            image.data_format = type == 'g' ? 5 : pair ? 11 : type == 'b' ? 1 : 4;
+            if (!pair)
+                image.dst_sel_y = 0;
+            image.dst_sel_z = 0;
+            image.dst_sel_w = (group & 1) ? 0 : 1;
+        }
+        std::memcpy(flat.data() + slot, &image, sizeof(image));
+    }
+}
+
 void EstimateArchiveLayout(Info& info) {
+    if (archive_trial >= 8 && info.sw_stage == SwStage::Vertex) {
+        const auto trial = archive_trial;
+        archive_trial = trial == 8 ? 1 : 6;
+        if (std::ranges::none_of(info.buffers, [](const auto& b) {
+                return b.sharp_fetch.summary != decltype(b.sharp_fetch.summary)::SingleLoad;
+            }))
+            EstimateMaterialBuffers(info);
+        archive_trial = trial;
+    }
+    TryStreamFamilies(info);
+    if (archive_trial > 8 && info.sw_stage == SwStage::Fragment && info.buffers.size() == 1 &&
+        info.buffers.front().sharp_fetch.offsets[0] == 27) {
+        const auto trial = archive_trial;
+        archive_trial = 8;
+        TryStreamFamilies(info);
+        archive_trial = trial;
+    }
+    if (archive_trial >= 8)
+        return;
     // The archive lacks the runtime SRT. Estimate the two common particle layouts
     // only in the standalone driver-cache process. Never submit these pipelines.
     if (info.sw_stage != SwStage::Compute) {

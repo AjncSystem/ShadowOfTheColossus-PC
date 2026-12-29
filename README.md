@@ -461,7 +461,7 @@ bibliotecas para a AppImage / drags ~100 libraries into the AppImage. O
 **Fedora (43+):**
 
 ```
-sudo dnf install gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config python3 python3-tkinter python3-pillow-tk git nasm patchelf \
+sudo dnf install gcc gcc-c++ make cmake ninja-build cargo pkgconf-pkg-config python3 python3-tkinter python3-pillow-tk git nasm patchelf \
     vulkan-headers vulkan-loader-devel glslang VulkanMemoryAllocator-devel SDL3-devel \
     fmt-devel boost-devel robin-map-devel xxhash-devel zydis-devel libX11-devel
 git submodule update --init --recursive
@@ -475,7 +475,7 @@ bash packaging/linux/build_appimage.sh      # dist/SotC-PC-<versão>-linux-x86_6
 GCC 13, SDL and Vulkan headers are too old:
 
 ```
-sudo apt install build-essential gcc-14 g++-14 cmake ninja-build pkg-config python3 python3-tk python3-pil python3-pil.imagetk git nasm \
+sudo apt install build-essential gcc-14 g++-14 cmake ninja-build cargo pkg-config python3 python3-tk python3-pil python3-pil.imagetk git nasm \
     patchelf libvulkan-dev glslang-tools libvulkan-memory-allocator-dev libfmt-dev libboost-dev \
     libxxhash-dev libzydis-dev libx11-dev libxext-dev libwayland-dev libxkbcommon-dev \
     libpulse-dev libasound2-dev

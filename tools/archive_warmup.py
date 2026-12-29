@@ -145,7 +145,7 @@ def write_graphics(path, pairs):
             kind, stages = pairs[key]
             mode = 0 if kind.startswith((b'depth', b'shadow', b'editorz')) else (
                 1 if kind.startswith(b'gbuffer') else 3 if kind == b'runtimepbrlighting' else 2)
-            out.write(struct.pack('<I', mode))
+            out.write(struct.pack('<I', 4 if len(stages) == 1 else mode))
             for shader, regs, code in stages:
                 out.write(struct.pack('<QII', shader, len(regs), len(code)))
                 out.write(regs)
@@ -159,6 +159,33 @@ def missing_pairs(pairs, report):
     return {key: pair for key, pair in pairs.items() if key not in completed}
 
 
+def driver_tag():
+    if os.getenv('SOTC_DRIVER_TAG'):
+        return os.environ['SOTC_DRIVER_TAG']
+    if os.name != 'nt':
+        version = Path('/proc/driver/nvidia/version')
+        paths = [version, *Path('/usr/share/vulkan/icd.d').glob('*.json')]
+        return {str(p): p.read_text(errors='replace') for p in paths if p.is_file()}
+    import winreg
+    # Modern Windows drivers register per adapter, including on hybrid laptops.
+    display = r'SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+    drivers = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, display) as key:
+            for i in range(winreg.QueryInfoKey(key)[0]):
+                name = winreg.EnumKey(key, i)
+                if name.isdigit():
+                    try:
+                        with winreg.OpenKey(key, name) as adapter:
+                            drivers.append([winreg.QueryValueEx(adapter, value)[0]
+                                            for value in ('MatchingDeviceId', 'DriverVersion')])
+                    except OSError:
+                        continue
+    except OSError:
+        pass
+    return sorted(drivers)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', type=Path)
@@ -170,8 +197,10 @@ def main():
     parser.add_argument('--reuse', action='store_true', help='Reuse a completed preflight')
     args = parser.parse_args()
     game = args.game.resolve()
-    archives = {p.name.lower(): p for root in (game, Path(str(game)+'-patch'))
-                for p in root.glob('*.psarc')}
+    roots = [game, Path(str(game)+'-patch')]
+    if os.getenv('SOTC_UPDATE_DIR'):
+        roots.append(Path(os.environ['SOTC_UPDATE_DIR']))
+    archives = {p.name.lower(): p for root in roots for p in root.glob('*.psarc')}
     if not archives:
         parser.error('No game archives found')
     stats = collections.Counter()
@@ -212,12 +241,13 @@ def main():
     stamp = user/'cache'/'archive-warmup.json'
     helper = port/'out'/'csdr'/'release'/('sotc-csdr.exe' if os.name == 'nt' else 'sotc-csdr')
     probe = port/'out'/('bb-probe.exe' if os.name == 'nt' else 'bb-probe')
+    if (port/'bin'/probe.name).is_file():
+        probe = port/'bin'/probe.name
+        helper = probe.with_name(helper.name)
     layouts = range(4) if args.all_layouts else [0]
     if args.play or args.compile:
         if not probe.is_file() or not helper.is_file():
             parser.error('Build bb-probe and tools/csdr first')
-        if (port/'bin'/probe.name).exists():
-            parser.error('Use a source checkout without a packaged bin/ probe')
         if args.play or args.settings:
             sys.path.insert(0, str(port/'launcher'))
             import sotc_launcher_win as launcher
@@ -228,7 +258,8 @@ def main():
             os.environ.setdefault('SOTC_WAIT_PRELOAD', '1')
             os.environ.setdefault('SOTC_DRIVER_CACHE_PERIODIC', '0')
             os.environ.setdefault('SOTC_DRIVER_CACHE_IDLE_SAVE', '0')
-        signature = {'layouts': list(layouts), 'driver': os.getenv('SOTC_DRIVER_TAG', ''),
+        signature = {'layouts': list(layouts), 'driver': driver_tag(),
+                     'vendor': os.getenv('SOTC_GPU_VENDOR', ''),
                      'compute_only': args.compute_only,
                      'modes': os.getenv('SOTC_MODES', ''), 'lod': os.getenv('SOTC_LOD_FEEDBACK', ''),
                      'files': {str(p): [p.stat().st_size, p.stat().st_mtime_ns]
@@ -254,11 +285,18 @@ def main():
     # exported semantics, using the shared fullscreen vertex group for
     # fragment-only passes. Do not fabricate tessellation or geometry stages.
     screen = standalone[b'vs_fullscreen'][1]
+    for vh, vs in screen.items():
+        if not vs[1][21]:
+            pairs.setdefault((vh, 0), (b'depth', (vs,)))
     for group, stages in standalone.items():
+        vertices = stages[1] or screen
+        if group == b'runtimepbrlighting':
+            # Directional lights also use the shared fullscreen triangle.
+            vertices = vertices | screen
         for fh, fs in stages[2].items():
             ins = fs[1][40]
             required = set(fs[1][len(fs[1])-4*((ins+1)//2):][:2*ins:2])
-            for vh, vs in (stages[1] or screen).items():
+            for vh, vs in vertices.items():
                 outs = vs[1][21]
                 supplied = set(vs[1][len(vs[1])-4*((outs+1)//2):][:2*outs:2])
                 if required <= supplied:
@@ -289,6 +327,8 @@ def main():
         env = dict(os.environ, SOTC_GAME_DIR=str(game), BB_GPU_LOG='error',
                    SOTC_WINDOW_BEHIND='1', BB_FULLSCREEN='0',
                    SOTC_WARMUP_ONLY='1', SOTC_WAIT_PRELOAD='1', SOTC_DRIVER_CACHE_PERIODIC='1')
+        # Debug wrappers belong to the game. Workers need their own log pipes.
+        env.pop('SOTC_WRAP', None)
         data.mkdir(parents=True, exist_ok=True)
         for layout in layouts:
             print(f'Compiling layout {layout + 1} of {len(layouts)}', flush=True)
@@ -313,7 +353,8 @@ def main():
                         env['SOTC_ARCHIVE_GRAPHICS'] = str(graphics)
                     if batch == 'retry':
                         env['SOTC_ARCHIVE_GRAPHICS'] = str(retry)
-                    subprocess.run([sys.executable, str(port/'sotc.py')], env=env, cwd=port,
+                    run = '--run' if getattr(sys, 'frozen', False) else str(port/'sotc.py')
+                    subprocess.run([sys.executable, run], env=env, cwd=port,
                                    stdout=output, stderr=subprocess.STDOUT, check=True)
                     if batch == 'graphics':
                         missed = missing_pairs(pairs, log.read_bytes())
@@ -330,9 +371,13 @@ def main():
             if not args.compute_only:
                 remaining = missing_pairs(pairs, log.read_bytes())
                 print(f'Graphics coverage {len(pairs) - len(remaining)}/{len(pairs)} pairs', flush=True)
+                if remaining:
+                    raise SystemExit(f'Incomplete graphics batch, check {log}')
             for line in summary:
                 print(line.decode(), flush=True)
-        stamp.write_text(json.dumps(signature, sort_keys=True))
+        temporary = stamp.with_suffix('.tmp')
+        temporary.write_text(json.dumps(signature, sort_keys=True))
+        temporary.replace(stamp)
     if args.play:
         raise SystemExit(launcher.play_without_window(settings))
 

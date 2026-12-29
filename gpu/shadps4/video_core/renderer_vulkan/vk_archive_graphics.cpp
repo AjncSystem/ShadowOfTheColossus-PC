@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include <algorithm>
-#include <bit>
-#include <cstdio>
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include "common/hash.h"
 #include "shader_recompiler/archive_layout.h"
+#include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
 #include "shader_recompiler/info.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/sotc_stats.h"
+#include <algorithm>
+#include <bit>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 
 namespace Vulkan {
 namespace {
@@ -58,51 +59,58 @@ void Common(Shader::RuntimeInfo& rt, const Stage& stage, bool vertex) {
 }
 
 // Reconstruct export and interpolation state from the two linked PSSL headers.
-// Attachment formats depend on the pass. This state exists only during driver warmup.
+// Attachment formats depend on the pass. This state exists only during driver
+// warmup.
 bool Configure(const Pair& pair, GraphicsPipelineKey& key, Shader::RuntimeInfo& vertex,
                Shader::RuntimeInfo& fragment) {
     Common(vertex, pair.vs, true);
-    Common(fragment, pair.ps, false);
-    // The material indirect draw path supplies firstInstance in VS user register 2.
+    if (!pair.ps.hash && Shader::archive_trial)
+        vertex.hw.vs.clip_disable = true;
+    // The material indirect draw path supplies firstInstance in VS user
+    // register 2.
     const char* layout = std::getenv("SOTC_ARCHIVE_LAYOUT");
     const int variant = layout ? std::atoi(layout) : 0;
     if (vertex.props.num_user_data == 3 && !(variant & 1)) {
         vertex.sw.vs.instance_sgpr_offset = 0x4c + 2;
     }
-    const auto& p = pair.ps.regs;
-    auto& fs = fragment.hw.fs;
-    fs.en_flags = std::bit_cast<AmdGpu::PsInput>(p[4]);
-    fs.addr_flags = std::bit_cast<AmdGpu::PsInput>(p[5]);
-    fs.front_face_all_bits = std::bit_cast<AmdGpu::BarycentricControl>(p[7]).front_face_all_bits;
-    fs.num_inputs = p[10] & 255;
-    const u32 outputs = (pair.vs.regs[5] >> 8) & 255;
-    if (fs.num_inputs > 32 || outputs > 32 || 44 + 2 * fs.num_inputs > p.size() * 4 ||
-        24 + 2 * outputs > pair.vs.regs.size() * 4) {
-        return false;
-    }
-    // Input usage slots precede the variable-length semantic tables.
-    const auto* vs =
-        reinterpret_cast<const u8*>(pair.vs.regs.data() + pair.vs.regs.size() - (outputs + 1) / 2);
-    const auto* ps = reinterpret_cast<const u8*>(p.data() + p.size() - (fs.num_inputs + 1) / 2);
-    for (u32 i = 0; i < fs.num_inputs; ++i) {
-        auto& input = fs.inputs[i];
-        input.param_index = i; // shaders without a semantic remap use declaration order
-        // A custom interpolant asks for the three raw vertex values.
-        input.is_default = (ps[2 * i + 1] & 16) != 0;
-        input.is_flat = input.is_default || (ps[2 * i + 1] & 4) != 0;
-        input.default_value = ps[2 * i + 1] & 3;
-        for (u32 j = 0; j < outputs; ++j) {
-            if (vs[2 * j] == ps[2 * i]) {
-                input.param_index = vs[2 * j + 1] & 31;
-                break;
+    if (pair.ps.hash) {
+        Common(fragment, pair.ps, false);
+        const auto& p = pair.ps.regs;
+        auto& fs = fragment.hw.fs;
+        fs.en_flags = std::bit_cast<AmdGpu::PsInput>(p[4]);
+        fs.addr_flags = std::bit_cast<AmdGpu::PsInput>(p[5]);
+        fs.front_face_all_bits =
+            std::bit_cast<AmdGpu::BarycentricControl>(p[7]).front_face_all_bits;
+        fs.num_inputs = p[10] & 255;
+        const u32 outputs = (pair.vs.regs[5] >> 8) & 255;
+        if (fs.num_inputs > 32 || outputs > 32 || 44 + 2 * fs.num_inputs > p.size() * 4 ||
+            24 + 2 * outputs > pair.vs.regs.size() * 4) {
+            return false;
+        }
+        // Input usage slots precede the variable-length semantic tables.
+        const auto* vs = reinterpret_cast<const u8*>(pair.vs.regs.data() + pair.vs.regs.size() -
+                                                     (outputs + 1) / 2);
+        const auto* ps = reinterpret_cast<const u8*>(p.data() + p.size() - (fs.num_inputs + 1) / 2);
+        for (u32 i = 0; i < fs.num_inputs; ++i) {
+            auto& input = fs.inputs[i];
+            input.param_index = i; // shaders without a semantic remap use declaration order
+            // A custom interpolant asks for the three raw vertex values.
+            input.is_default = (ps[2 * i + 1] & 16) != 0;
+            input.is_flat = input.is_default || (ps[2 * i + 1] & 4) != 0;
+            input.default_value = ps[2 * i + 1] & 3;
+            for (u32 j = 0; j < outputs; ++j) {
+                if (vs[2 * j] == ps[2 * i]) {
+                    input.param_index = vs[2 * j + 1] & 31;
+                    break;
+                }
             }
         }
-    }
-    fs.z_export_format = static_cast<AmdGpu::ShaderExportFormat>(p[2] & 15);
-    fs.mrtz_mask = (p[8] & 1) | ((p[8] & 6) ? 2 : 0) | ((p[8] >> 6) & 4);
-    fs.early_fragment_tests = (p[8] & 16) && !fs.mrtz_mask;
-    if (Shader::archive_trial == 3 && !fs.mrtz_mask) {
-        fs.early_fragment_tests = !fs.early_fragment_tests;
+        fs.z_export_format = static_cast<AmdGpu::ShaderExportFormat>(p[2] & 15);
+        fs.mrtz_mask = (p[8] & 1) | ((p[8] & 6) ? 2 : 0) | ((p[8] >> 6) & 4);
+        fs.early_fragment_tests = (p[8] & 16) && !fs.mrtz_mask;
+        if (Shader::archive_trial == 3 && !fs.mrtz_mask) {
+            fs.early_fragment_tests = !fs.early_fragment_tests;
+        }
     }
     key.prim_type = AmdGpu::PrimitiveType::TriangleList;
     key.polygon_mode = AmdGpu::PolygonMode::Fill;
@@ -112,13 +120,29 @@ bool Configure(const Pair& pair, GraphicsPipelineKey& key, Shader::RuntimeInfo& 
     key.stencil_format = AmdGpu::DepthBuffer::StencilFormat::Stencil8;
     key.logic_op = AmdGpu::ColorControl::LogicOp::Copy;
     key.num_samples = key.depth_samples = 1;
-    key.cb_shader_mask.raw = p[9];
+    if (!pair.ps.hash) {
+        // The full-screen clear uses a rectangle with no fragment exports.
+        // The renderer expands its three vertices with auxiliary tessellation.
+        if (Shader::archive_trial >= 2) {
+            key.prim_type = AmdGpu::PrimitiveType::RectList;
+            vertex.sw.vs.tess_emulated_primitive = true;
+            if (Shader::archive_trial >= 4) {
+                key.z_format = AmdGpu::DepthBuffer::ZFormat::Invalid;
+                key.stencil_format = AmdGpu::DepthBuffer::StencilFormat::Invalid;
+                key.depth_clamp_enable = false;
+            }
+        }
+        return true;
+    }
+    auto& fs = fragment.hw.fs;
+    key.cb_shader_mask.raw = pair.ps.regs[9];
     if (Shader::archive_trial == 5) {
         // Depth and storage-only variants of color passes have no live MRTs.
         key.cb_shader_mask.raw = 0;
         return true;
     }
-    if (!pair.mode) {
+    if ((!pair.mode && Shader::archive_trial < 8) ||
+        (pair.mode == 3 && Shader::archive_trial >= 8 && variant < 2)) {
         return true;
     }
     using D = AmdGpu::DataFormat;
@@ -131,12 +155,38 @@ bool Configure(const Pair& pair, GraphicsPipelineKey& key, Shader::RuntimeInfo& 
             continue;
         }
         auto& color = key.color_buffers[i];
-        const bool packed = pair.mode == 1 && i < 7;
+        const bool deferred = Shader::archive_trial >= 8 && key.cb_shader_mask.GetMask(6) &&
+                              key.cb_shader_mask.GetMask(0) == 1;
+        const bool packed = (pair.mode == 1 || deferred) && i < 7;
         color.data_format = packed ? gbuffer[i] : D::Format16_16_16_16;
         color.num_format = packed && i != 4 ? N::Uint : N::Float;
-        color.export_format = static_cast<AmdGpu::ShaderExportFormat>((p[3] >> (4 * i)) & 15);
+        color.export_format =
+            static_cast<AmdGpu::ShaderExportFormat>((pair.ps.regs[3] >> (4 * i)) & 15);
         color.swizzle = AmdGpu::IdentityMapping;
-        if (packed) {
+        if (Shader::archive_trial >= 8 && key.cb_shader_mask.GetMask(0) != 1 &&
+            key.cb_shader_mask.GetMask(4)) {
+            color.data_format = D::Format16_16_16_16;
+            color.num_format = N::Float;
+            if (i == 1)
+                color.data_format = D::Format16_16;
+            if (i == 2 || i == 3 || i == 6) {
+                color.data_format = D::Format32;
+                color.num_format = N::Uint;
+            }
+            if (i == 4) {
+                color.data_format = D::Format8;
+                color.num_format = N::Unorm;
+            }
+            if (i > 0)
+                color.swizzle.a = color.swizzle.b = AmdGpu::CompSwizzle::Zero;
+            if (i == 5) {
+                color.data_format = D::Format32_32;
+                color.num_format = N::Uint;
+            }
+            if (i > 1 && i != 5)
+                color.swizzle.g = AmdGpu::CompSwizzle::Zero;
+        }
+        if (packed && !(Shader::archive_trial >= 8 && key.cb_shader_mask.GetMask(0) != 1)) {
             color.swizzle.a = color.swizzle.b = AmdGpu::CompSwizzle::Zero;
             if (i != 4 && i != 5) {
                 color.swizzle.g = AmdGpu::CompSwizzle::Zero;
@@ -166,8 +216,8 @@ void PipelineCache::WarmUpArchiveGraphics(const char* path) {
     }
     std::vector<Pair> pairs(count);
     for (auto& pair : pairs) {
-        if (!in.read(reinterpret_cast<char*>(&pair.mode), 4) || pair.mode > 3 ||
-            !ReadStage(in, pair.vs, true) || !ReadStage(in, pair.ps, false) ||
+        if (!in.read(reinterpret_cast<char*>(&pair.mode), 4) || pair.mode > 4 ||
+            !ReadStage(in, pair.vs, true) || (pair.mode != 4 && !ReadStage(in, pair.ps, false)) ||
             in.tellg() > 512 * 1024 * 1024) {
             std::_Exit(2);
         }
@@ -175,7 +225,7 @@ void PipelineCache::WarmUpArchiveGraphics(const char* path) {
     std::atomic<u32> next{}, built{}, translated{};
     SotcStats::warmup_done.store(0);
     SotcStats::warmup_total.store(count);
-    auto compile = [&](const Pair& pair) {
+    auto compile = [&](const Pair& pair, u32 vertex_trial = UINT32_MAX) {
         GraphicsPipelineKey key;
         constexpr auto v = u32(SwStage::Vertex), f = u32(SwStage::Fragment);
         std::array<Shader::RuntimeInfo, MaxShaderStages> runtimes{};
@@ -189,9 +239,11 @@ void PipelineCache::WarmUpArchiveGraphics(const char* path) {
         ps.hash = pair.ps.hash;
         ps.code = pair.ps.code;
         ps.runtime_info = runtimes[f];
-        RunAsyncTranslate(ps);
-        if (ps.failed || !ps.module) {
-            return;
+        if (ps.hash) {
+            RunAsyncTranslate(ps);
+            if (ps.failed || !ps.module)
+                return;
+            ps.new_program->info.AddBindings(vs.start);
         }
         const auto device = instance.GetDevice();
         vs.hw_stage = HwStage::Vertex;
@@ -199,7 +251,8 @@ void PipelineCache::WarmUpArchiveGraphics(const char* path) {
         vs.hash = pair.vs.hash;
         vs.code = pair.vs.code;
         vs.runtime_info = runtimes[v];
-        ps.new_program->info.AddBindings(vs.start);
+        if (vertex_trial != UINT32_MAX)
+            Shader::archive_trial = vertex_trial;
         RunAsyncTranslate(vs);
         if (!vs.failed && vs.module) {
             if (std::getenv("SOTC_ARCHIVE_REPORT")) {
@@ -212,16 +265,24 @@ void PipelineCache::WarmUpArchiveGraphics(const char* path) {
             }
             ++translated;
             key.stage_hashes[v] = HashCombine(vs.hash, 0);
-            key.stage_hashes[f] = HashCombine(ps.hash, 0);
-            key.mrt_mask = ps.new_program->info.mrt_mask;
+            if (ps.hash) {
+                key.stage_hashes[f] = HashCombine(ps.hash, 0);
+                key.mrt_mask = ps.new_program->info.mrt_mask;
+            }
             key.num_color_attachments = std::bit_width(key.mrt_mask);
             std::array<const Shader::Info*, MaxShaderStages> stages{};
             std::array<vk::ShaderModule, MaxShaderStages> shaders{};
             stages[v] = &vs.new_program->info;
-            stages[f] = &ps.new_program->info;
+            if (ps.hash)
+                stages[f] = &ps.new_program->info;
             shaders[v] = vs.module;
             shaders[f] = ps.module;
             GraphicsPipeline::SerializationSupport data{};
+            if (key.prim_type == AmdGpu::PrimitiveType::RectList) {
+                using namespace Shader::Backend::SPIRV;
+                data.tcs = EmitAuxilaryTessShader(AuxShaderType::RectListTCS, runtimes[f].hw.fs);
+                data.tes = EmitAuxilaryTessShader(AuxShaderType::PassthroughTES, runtimes[f].hw.fs);
+            }
             data.multisampling.rasterizationSamples = vk::SampleCountFlagBits::e1;
             {
                 GraphicsPipeline pipeline(instance, scheduler, desc_heap, profile, key,
@@ -244,6 +305,7 @@ void PipelineCache::WarmUpArchiveGraphics(const char* path) {
                     break;
                 }
                 const auto& pair = pairs[n];
+                Shader::archive_extra_trials = 0;
                 // Depth-only draws have no packed lighting attachments.
                 const u32 trials = pair.mode == 0 ? 2 : pair.mode == 1 ? 3 : 6;
                 for (u32 trial = 0; trial < trials; ++trial) {
@@ -255,6 +317,24 @@ void PipelineCache::WarmUpArchiveGraphics(const char* path) {
                 compile(pair);
                 Shader::archive_trial = 7;
                 compile(pair);
+                for (u32 i = 0; i < Shader::archive_extra_trials; ++i) {
+                    // The standard seven-target G-buffer already has its color
+                    // formats in trial 6. Only vary its vertex streams.
+                    constexpr u32 standard_gbuffer_mask = 0x01331111;
+                    if (pair.mode >= 2 || (pair.mode == 0 && pair.ps.regs[9]) ||
+                        (pair.mode == 1 && pair.ps.regs[9] != standard_gbuffer_mask)) {
+                        Shader::archive_trial = 8 + i;
+                        compile(pair);
+                    }
+                    if (pair.mode != 3 && pair.mode != 4) {
+                        Shader::archive_trial = 6;
+                        compile(pair, 8 + i);
+                        if (pair.mode == 1 && (pair.ps.regs[10] & 255) <= 4) {
+                            Shader::archive_trial = 2;
+                            compile(pair, 8 + i);
+                        }
+                    }
+                }
                 const auto done = ++SotcStats::warmup_done;
                 if (done % 512 == 0) {
                     std::fprintf(stderr, "SOTC graphics progress %u/%u\n", done, count);

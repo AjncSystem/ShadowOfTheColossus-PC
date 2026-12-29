@@ -1523,8 +1523,12 @@ void PipelineCache::WarmUpArchiveComputes() {
                     }
                 };
                 const u32 trials = entry.particle.role ? 6 : 5;
+                Shader::archive_extra_trials = 0;
                 for (u32 trial = 0; trial < trials; ++trial) {
                     compile(trial);
+                }
+                for (u32 i = 0; i < Shader::archive_extra_trials; ++i) {
+                    compile(8 + i);
                 }
                 const auto done = ++SotcStats::warmup_done;
                 if (done % 256 == 0) {

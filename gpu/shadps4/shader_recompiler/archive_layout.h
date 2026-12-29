@@ -15,4 +15,5 @@ struct ArchiveParticleLayout {
 };
 inline thread_local ArchiveParticleLayout archive_particle{};
 inline thread_local u32 archive_trial{};
+inline thread_local u32 archive_extra_trials{};
 } // namespace Shader

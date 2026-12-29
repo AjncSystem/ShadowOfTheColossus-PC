@@ -42,7 +42,7 @@ static const size_t SrtCodegenSize = [] {
     const char* only = std::getenv("SOTC_WARMUP_ONLY");
     return only && only[0] == '1' && !only[1] &&
                    (std::getenv("SOTC_ARCHIVE_GRAPHICS") || std::getenv("SOTC_ARCHIVE_COMPUTES"))
-               ? 768_MB
+               ? 1280_MB
                : 256_MB;
 }();
 static Xbyak::CodeGenerator g_srt_codegen(SrtCodegenSize);

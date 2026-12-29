@@ -39,6 +39,7 @@ MINGW*|MSYS*)
         echo 'Build failed (full log: out/gpu-build.log)' >&2; exit 1
     fi
     cp out/gpu/bb-probe.exe out/gpu/bb-gpu-capabilities.exe out/
+    cargo build --locked --release --manifest-path tools/csdr/Cargo.toml --target-dir out/csdr
     echo "Built $PWD/out/bb-probe.exe"
     exit 0
     ;;
@@ -105,6 +106,7 @@ fi
 "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/vulkan_smoke.c out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/bb-probe
 echo "Built $PWD/out/bb-probe"
 # GPU check for run.sh (live_resolution=auto): links only the Vulkan loader.
+cargo build --locked --release --manifest-path tools/csdr/Cargo.toml --target-dir out/csdr
 "$CC" -std=c11 -O2 -Wall -Wextra -Werror tools/gpu_capabilities.c "${libraries[@]}" -o out/bb-gpu-capabilities
 if [[ ${1:-} == --test ]]; then
     # sotc: the window's render size; tests/test_render_size.py compares it with sotc_modes.py.

@@ -1,5 +1,6 @@
 // sotc: the origin of the GPU marks behind stale readbacks (gpu/shadps4/video_core/mark_history.h).
 // Prints its reports on stdout: tests/test_mark_history.py reads them with tools/mark_report.py.
+#undef NDEBUG
 #include "video_core/mark_history.h"
 
 #include <cassert>
@@ -10,7 +11,7 @@ namespace {
 constexpr u64 Base = 0x1143bd8000;
 std::array<u8, 0x5000> guest;
 
-const auto read = [](u64 addr, void* out, u64 size) {
+const auto read_bytes = [](u64 addr, void* out, u64 size) {
     if (addr < Base || addr + size > Base + guest.size()) {
         return false;
     }
@@ -26,13 +27,13 @@ constexpr u64 Write = 0x1143bd9820, Size = 0xfa0;
 std::string Run(MarkHistory& history, u64 now, u64 expected_loss) {
     const std::array<u8, Size> zeros{};
     std::array<u8, Size> old;
-    assert(read(Write, old.data(), Size));
+    assert(read_bytes(Write, old.data(), Size));
     const auto loss = history.Compare(Write, old.data(), zeros.data(), Size);
     assert(loss.bytes == expected_loss);
     assert(history.TakeReport());
     const std::string text = history.Report({Write, Size, now - 5, zeros.data(), old.data(),
                                              Size, 0x20, Write - 0x10, false, loss},
-                                            read, now);
+                                            read_bytes, now);
     history.Copied(Write, Size, now);
     std::fputs(text.c_str(), stdout);
     return text;
@@ -54,7 +55,7 @@ int main() {
         MarkHistory history;
         guest.fill(0);
         history.StackStart(stack, stack_end, 1000);
-        history.Mark(Write, Size, 0xabc, nullptr, true, read, 2000);
+        history.Mark(Write, Size, 0xabc, nullptr, true, read_bytes, 2000);
         history.StackEnd(stack, stack_end, 3000);
         Reuse();
         const std::string text = Run(history, 9000, 4 + 5 + 2);
@@ -65,7 +66,7 @@ int main() {
         Put(Write + 64, 77);
         const std::array<u8, Size> zeros{};
         std::array<u8, Size> old;
-        assert(read(Write, old.data(), Size));
+        assert(read_bytes(Write, old.data(), Size));
         assert(history.Compare(Write, old.data(), zeros.data(), Size).bytes == 0);
         assert(Has(history.CrashReport(9001), "stack ends"));
     }
@@ -75,24 +76,24 @@ int main() {
         history.StackStart(stack, stack_end, 1000);
         history.StackEnd(stack, stack_end, 3000);
         Reuse();
-        history.Mark(Write, Size, 0xdef, nullptr, true, read, 8000);
+        history.Mark(Write, Size, 0xdef, nullptr, true, read_bytes, 8000);
         const std::string text = Run(history, 9000, 0);
         assert(Has(text, "marked 1000 ms ago AFTER-THE-STACK by shader 0xdef"));
     }
     { // old mark, then the same shader again after the stack ended
         MarkHistory history;
         guest.fill(0);
-        history.Mark(Write, Size, 0xabc, nullptr, true, read, 500);
+        history.Mark(Write, Size, 0xabc, nullptr, true, read_bytes, 500);
         history.StackStart(stack, stack_end, 1000);
         history.StackEnd(stack, stack_end, 3000);
-        history.Mark(Write, Size, 0xabc, nullptr, false, read, 4000);
+        history.Mark(Write, Size, 0xabc, nullptr, false, read_bytes, 4000);
         const std::string text = Run(history, 9000, 0);
         assert(Has(text, "BEFORE-THE-STACK by shader 0xabc, last 5000 ms ago AFTER-THE-STACK"));
     }
     { // never a stack; the guest's write was seen; overlapping stacks count
         MarkHistory history;
         guest.fill(0);
-        history.Mark(Write, Size, 1, nullptr, true, read, 500);
+        history.Mark(Write, Size, 1, nullptr, true, read_bytes, 500);
         history.GuestWrite(Write, 8, 600);
         const std::string text = Run(history, 9000, 0);
         assert(Has(text, "never a stack; last guest write seen 8400 ms ago"));

@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include "common/logging/log.h"
 #include "shader_recompiler/info.h"
+#include "shader_recompiler/archive_layout.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/opcodes.h"
@@ -1179,6 +1181,10 @@ void ResourcePatchingPass(Shader::Info& info, const ResourceDiscoveryList& resou
         } else if (IsImageInstruction(inst)) {
             PatchImageSharp(usage, info, descriptors, profile);
         }
+    }
+
+    if (info.archive_candidate) {
+        EstimateArchiveLayout(info);
     }
 
     // Pass 2: Patch instruction args

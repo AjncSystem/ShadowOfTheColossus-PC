@@ -36,7 +36,15 @@ using namespace Xbyak::util;
 // Every walker of the pipeline cache is loaded here at startup. Walkers with clean-load
 // checks are several times larger, and a long-played game's cache overflowed 32 MB (Xbyak
 // throws, the emulator died at boot). Untouched pages of the buffer are never used.
-static constexpr size_t SrtCodegenSize = 256_MB;
+// Archive preflight generates multiple layouts for every shader. If the
+// walker pool fills, later shaders use DMA and miss the normal driver cache.
+static const size_t SrtCodegenSize = [] {
+    const char* only = std::getenv("SOTC_WARMUP_ONLY");
+    return only && only[0] == '1' && !only[1] &&
+                   (std::getenv("SOTC_ARCHIVE_GRAPHICS") || std::getenv("SOTC_ARCHIVE_COMPUTES"))
+               ? 768_MB
+               : 256_MB;
+}();
 static Xbyak::CodeGenerator g_srt_codegen(SrtCodegenSize);
 // sotc: graphics shaders are also translated on pipeline workers (SOTC_ASYNC_TRANSLATE): one
 // walker is generated at a time. Running walkers only read code that is already complete.

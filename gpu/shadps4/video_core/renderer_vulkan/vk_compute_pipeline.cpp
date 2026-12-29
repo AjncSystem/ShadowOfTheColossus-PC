@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <cstdlib>
 #include <boost/container/small_vector.hpp>
 
 #include "shader_recompiler/info.h"
@@ -119,7 +120,13 @@ void ComputePipeline::CreatePipeline() {
         .module = module,
         .pName = "main",
     };
+    static const bool report = std::getenv("SOTC_CACHE_FEEDBACK") != nullptr;
+    vk::PipelineCreationFeedback feedback{};
+    const vk::PipelineCreationFeedbackCreateInfo feedback_info{
+        .pPipelineCreationFeedback = &feedback,
+    };
     const vk::ComputePipelineCreateInfo compute_pipeline_ci = {
+        .pNext = report ? &feedback_info : nullptr,
         .stage = shader_ci,
         .layout = *pipeline_layout,
     };
@@ -127,6 +134,11 @@ void ComputePipeline::CreatePipeline() {
         const DriverCacheGate::Use cache_use; // sotc: not while the driver cache is being read
         return instance.GetDevice().createComputePipelineUnique(cache, compute_pipeline_ci);
     }();
+    if (report && pipeline_result == vk::Result::eSuccess) {
+        std::fprintf(stderr, "SOTC compute cache feedback %zu flags %u ns %llu\n",
+                     compute_key.value, static_cast<u32>(feedback.flags),
+                     static_cast<unsigned long long>(feedback.duration));
+    }
     if (pipeline_result != vk::Result::eSuccess && from_cache) {
         // sotc: as for graphics pipelines, a cached one the driver refuses is dropped.
         LOG_WARNING(Render_Vulkan, "Cached compute pipeline {} failed to build: {}", GetDebugString(),

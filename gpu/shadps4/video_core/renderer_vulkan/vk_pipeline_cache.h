@@ -185,6 +185,7 @@ private:
         /// jobs and ahead of the pipeline jobs; the draws that need it are skipped meanwhile, as
         /// for a pipeline being built. The command processor installs the result.
         struct Translate {
+            bool archive_candidate{};
             Shader::HwStage hw_stage{};
             Shader::SwStage sw_stage{};
             u64 hash{};
@@ -273,6 +274,9 @@ private:
     /// WarmUp waits for them and drops the ones the driver refused, as it does when it builds
     /// them itself.
     std::vector<ComputePipelineKey> preload_computes;
+    std::atomic<u32> preload_graphics_pending{0};
+    void WarmUpArchiveComputes();
+    void WarmUpArchiveGraphics(const char* path);
     /// sotc: preloaded compute pipelines the driver refused, out of the map but kept alive: their
     /// worker job may still be queued (it returns at once, the pipeline being claimed).
     std::vector<std::unique_ptr<ComputePipeline>> preload_refused;

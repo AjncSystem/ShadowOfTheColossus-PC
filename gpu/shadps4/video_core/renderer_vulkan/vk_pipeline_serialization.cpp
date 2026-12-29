@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <unordered_set>
 #include "common/serdes.h"
@@ -491,11 +492,14 @@ void PipelineCache::WarmUp() {
         std::memcpy(profile_data.data(), &profile, sizeof(profile));
         Storage::DataBase::Instance().Save(Storage::BlobType::ShaderProfile, "profile",
                                            std::move(profile_data));
+        WarmUpArchiveComputes();
         return;
     }
 
     u32 num_pipelines{};
     u32 num_total_pipelines{};
+    const char* wait = std::getenv("SOTC_WAIT_PRELOAD");
+    const bool wait_graphics = (wait && *wait == '1') || std::getenv("SOTC_WARMUP_ONLY");
     const auto warmup_start = std::chrono::steady_clock::now();
     // sotc: progress for the loading screen's bar.
     SotcStats::warmup_done.store(0, std::memory_order_relaxed);
@@ -506,7 +510,12 @@ void PipelineCache::WarmUp() {
     Storage::DataBase::Instance().ForEachBlob(
         Storage::BlobType::PipelineKey, [&](std::vector<u8>&& data) {
             ++num_total_pipelines;
-            SotcStats::warmup_done.fetch_add(1, std::memory_order_relaxed);
+            // Count only completed graphics builds. Deferred compute binds are
+            // accounted for below, when their worker results become available.
+            const u32 pending = wait_graphics ? preload_graphics_pending.load() : 0;
+            SotcStats::warmup_done.store(num_total_pipelines - 1 - pending -
+                                             static_cast<u32>(preload_computes.size()),
+                                         std::memory_order_relaxed);
 
             bool result{};
             try {
@@ -539,14 +548,14 @@ void PipelineCache::WarmUp() {
             }
         });
 
-    // sotc: the compute pipelines the workers built (SOTC_ASYNC_PRELOAD); the graphics ones
-    // are still being built while the game starts.
+    // Compute binds need a ready pipeline even in the background graphics mode.
     for (const auto& key : preload_computes) {
         const auto it = compute_pipelines.find(key);
         if (it == compute_pipelines.end()) {
             continue;
         }
         it.value()->WaitBuilt();
+        SotcStats::warmup_done.fetch_add(1, std::memory_order_relaxed);
         if (!it.value()->Handle()) {
             preload_refused.push_back(std::move(it.value()));
             compute_pipelines.erase(it);
@@ -555,12 +564,28 @@ void PipelineCache::WarmUp() {
     }
     preload_computes.clear();
 
+    if (wait_graphics) {
+        // No more preload jobs can be enqueued. The last worker publishes its result
+        // under async_mutex before decrementing the count, including refused builds.
+        const auto before = graphics_pipelines.size();
+        while (const u32 left = preload_graphics_pending.load(std::memory_order_acquire)) {
+            SotcStats::warmup_done.store(num_total_pipelines - left, std::memory_order_relaxed);
+            preload_graphics_pending.wait(left, std::memory_order_acquire);
+        }
+        CollectAsyncPipelines();
+        num_pipelines -= before - graphics_pipelines.size();
+        std::fprintf(stderr, "SOTC preload ready: %zu graphics, %zu compute, %u rejected entries\n",
+                     graphics_pipelines.size(), compute_pipelines.size(),
+                     num_total_pipelines - num_pipelines);
+    }
+
     LOG_INFO(Render,
              "Preloaded {} pipelines in {} ms (SPIR-V reads {} ms, shader modules {} ms, "
              "pipeline creation {} ms)",
              num_pipelines, Ms(std::chrono::steady_clock::now() - warmup_start),
              Ms(warmup_times.load), Ms(warmup_times.modules), Ms(warmup_times.pipelines));
     SotcStats::warmup_total.store(0, std::memory_order_relaxed); // the bar goes away
+    WarmUpArchiveComputes();
     if (num_total_pipelines > num_pipelines) {
         LOG_WARNING(Render, "{} stale pipelines were found. Consider re-generating the cache",
                     num_total_pipelines - num_pipelines);

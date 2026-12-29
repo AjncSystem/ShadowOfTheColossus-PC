@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.81.5 — 2026-12-29
+- 🗿 **Luta final que não terminava**: em partidas iniciadas em 30 FPS e trocadas para 60 ou ilimitado durante o jogo, a última luta podia ficar presa: os guerreiros não faziam a cena seguinte e o final não começava. Com o FPS acima do alvo do jogo, alguns quadros não contavam tempo nenhum, e uma ordem dada ao personagem se perdia neles. Agora o tempo é dividido em partes menores. No teste, com o problema forçado, a luta prendeu em 2 de 4 rodadas; com a correção, em nenhuma de 4, e o final completo foi até o "FIM" em 3 de 3. `SOTC_STEP_TOLERANCE=0.5` volta ao antigo.
+- 🎞️ **Sem quadros parados depois dessa troca**: de 8% a 31% dos quadros saíam sem movimento ao trocar de 30 para 60 ou ilimitado durante o jogo; agora nenhum, nas mesmas medidas. A velocidade do jogo não muda.
+- ⚠️ **Ainda em aberto**: o jogo ainda pode fechar depois dos créditos ou em algumas trocas de cena. São outros problemas, em investigação.
+
+### English
+- 🗿 **Final fight that never ended**: in sessions started at 30 FPS and switched to 60 or unlimited during the game, the last fight could get stuck: the warriors did not play the next scene and the ending did not start. With the FPS above the game's target, some frames counted no time at all, and an order given to a character was lost in them. Time is now split into smaller parts. In testing, with the problem forced, the fight got stuck in 2 of 4 runs; with the fix in none of 4, and the complete ending reached "The End" in 3 of 3. `SOTC_STEP_TOLERANCE=0.5` brings the old behaviour back.
+- 🎞️ **No more still frames after that switch**: 8% to 31% of the frames had no movement after switching from 30 to 60 or unlimited during the game; now none, in the same measurements. The game's speed does not change.
+- ⚠️ **Still open**: the game can still close after the credits or in some scene changes. These are other problems, under investigation.
+
 ## 0.81.4 — 2026-12-29
 - 📝 **Opção "Fechar o lançador quando o jogo abrir" removida**: com ela ligada, o registro da partida parava depois de cinco segundos. Se o jogo caísse, o relatório vinha vazio, e o backup dos saves ao fechar não era feito (#564). Quem a tinha ligada não precisa mudar nada.
 - 📝 **Fechar o lançador durante o jogo não perde mais o registro**: a janela some, mas ele continua em segundo plano até o jogo terminar, grava o registro e o backup dos saves e só então sai.

@@ -77,6 +77,35 @@ MODES = {
         (0x00b0a886, bytes.fromhex('c745c802000000'), bytes.fromhex('c745c801000000')),
     ],
 }
+# The game's time step (0x65ccc0). It is not the real frame time: it is the target's frame time D
+# (1/29.97 s, or 1/59.94 with fps60game) plus or minus whole multiples of D * this cvar (0.5; the
+# name is spelled as in the engine), the rest carried to the next frame. So frames shorter than
+# D/2 on average get a step of 0 now and then: above 60 FPS with the 30 FPS target (fps60, or 60
+# FPS / unlimited chosen in game after a start at 30), above 120 FPS with fps60game. The game still
+# runs such a frame, but characters do not read their orders in it (0xa31bd0 returns at step 0) while
+# scripts clear them at their next turn. An order given once is lost when the frame that should read
+# it has step 0: the last fight's shaman then never plays the animation that ends the scene (seen
+# frame by frame, 29 Dec: 2 of 4 runs stuck with half the steps at 0, 0 of 4 with 0.25).
+# 0.25 halves the grain: no step of 0 up to twice that rate. The game's speed stays the real
+# time's, since the rest is still carried. SOTC_STEP_TOLERANCE=0.5 is the game's own value.
+STEP_CVAR = 'gameDeltaTimeCorrectionTolorance'
+STEP_TOLERANCE = 0.25
+
+
+def step_cvar(value):
+    """The cvar for SOTC_STEP_TOLERANCE ('' = the port's), or None for the game's own 0.5. The engine
+    loops while the rest is over the grain, so 0 would hang it; above 0.5 more steps are 0."""
+    tolerance = STEP_TOLERANCE
+    if value.strip():
+        try:
+            tolerance = float(value)
+        except ValueError:
+            tolerance = 0.0
+        if not 0.05 <= tolerance <= 0.5:
+            raise SystemExit(f'SOTC_STEP_TOLERANCE={value}: a number from 0.05 to 0.5')
+    return None if tolerance == 0.5 else f'{STEP_CVAR}={tolerance:g}'
+
+
 # Modes made of cvars only.
 CVAR_MODES = {
     'fps60game': ['TargetFramesPerSeconds=1'],  # until the options code runs (MODES above)
@@ -420,6 +449,12 @@ def main():
         reserve_off = False
     if reserve_off:
         print('Texture pool reserve: 0 (page allocator fix on)')
+    # The player's own value (engine cvars, SOTC_CVARS) is the only one sent.
+    own_step = any(re.split(r'[=(]', item.lstrip('+'))[0].lower() == STEP_CVAR.lower() for item in args.cvars.split())
+    step = step_cvar(os.environ.get('SOTC_STEP_TOLERANCE', '')) if supported and not own_step else None
+    if step:
+        cvars.append(step)
+        print(f'Time step grain: {step}')
     for item in args.cvars.split():
         item = item.lstrip('+')
         if not CVAR.match(item):

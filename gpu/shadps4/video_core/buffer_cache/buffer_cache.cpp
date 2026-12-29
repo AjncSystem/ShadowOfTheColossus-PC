@@ -30,6 +30,7 @@
 extern "C" uintptr_t runtime_sotc_heap(void);
 extern "C" uintptr_t runtime_sotc_heap_table(void);
 #include "video_core/buffer_cache/region_definitions.h"
+#include "video_core/mark_history.h"
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -184,6 +185,9 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
     if (SotcStats::kCmdStats) SotcStats::inv_buffer.fetch_add(size, std::memory_order_relaxed);
     Core::MemoryManager::NoteHostWrite(device_addr, size, 9,
                                        reinterpret_cast<u64>(__builtin_return_address(0)));
+    if (kMarkHistory && guest_fault) [[unlikely]] {
+        TheMarkHistory().GuestWrite(device_addr, size);
+    }
     memory_tracker->InvalidateRegion(
         device_addr, size,
         [this, device_addr, size, assume_locks] {
@@ -1418,6 +1422,9 @@ u64 BufferCache::GatherDownloads(const Buffer* arena, VAddr device_addr, u64 siz
         const bool hot_region = region_index > 0 || first_hot;
         ReadbackItem item{region.arena, region.addr, region.size, {}};
         item.hot = hot_region;
+        if (kMarkHistory) [[unlikely]] {
+            item.gathered_ms = MarkHistory::NowMs();
+        }
         const u64 total_before = total_size_bytes;
         const VAddr arena_base = region.arena->cpu_addr;
         memory_tracker->ForEachDownloadRange<false>(
@@ -1820,6 +1827,32 @@ void BufferCache::ApplyDownloads(std::span<const ReadbackItem> pending, const u8
                 if (VideoCore::TextureCache::ReadbackWatchEnabled()) {
                     texture_cache.NoteReadbackOverTexture(addr, size, item.hot);
                 }
+                // sotc: SOTC_MARK_HISTORY: the guest's bytes before the write, for its report.
+                std::vector<u8> old;
+                MarkHistory::Loss loss;
+                const auto report_mark = [&](u64 kept, VAddr block) {
+                    if (TheMarkHistory().TakeReport()) {
+                        const std::string text = TheMarkHistory().Report(
+                            {addr, size, item.gathered_ms, src + (addr - dst_addr),
+                             old.empty() ? nullptr : old.data(), old.size(), kept, block, item.hot,
+                             loss},
+                            [this](u64 from, void* out, u64 bytes) {
+                                return memory->TryReadBacking(from, out, bytes);
+                            });
+                        std::fputs(text.c_str(), stderr);
+                    }
+                };
+                if (kMarkHistory) [[unlikely]] {
+                    old.resize(std::min<u64>(size, 64_KB));
+                    if (!memory->TryReadBacking(addr, old.data(), old.size())) {
+                        old.clear();
+                    }
+                    loss = TheMarkHistory().Compare(addr, old.data(), src + (addr - dst_addr),
+                                                    old.size());
+                    if (loss.bytes) {
+                        report_mark(0, 0);
+                    }
+                }
                 BpeHeapGuard* heap_guard = nullptr;
                 if (Active* a = active_for(addr, size)) {
                     BpeUsedBlocks& used = *a->slot->used;
@@ -1896,6 +1929,15 @@ void BufferCache::ApplyDownloads(std::span<const ReadbackItem> pending, const u8
                 }
                 if (heap_guard) {
                     if (const u64 kept = heap_guard->Write(addr, src + (addr - dst_addr), size)) {
+                        if (kMarkHistory) [[unlikely]] {
+                            VAddr block = 0, next = 0;
+                            int why = 0; // 4 in a header, 5 in a free block: block is known too
+                            if (!heap_guard->FindUsedBlock(addr, block, next, &why) && why != 4 &&
+                                why != 5) {
+                                block = 0;
+                            }
+                            report_mark(kept, block);
+                        }
                         static u64 reported = 0;
                         if (reported++ < 8) {
                             LOG_WARNING(Render, "BPE heap guard kept {:#x} bytes of heap metadata at {:#x}",
@@ -1926,6 +1968,9 @@ void BufferCache::ApplyDownloads(std::span<const ReadbackItem> pending, const u8
                                         1);
             });
             });
+            if (kMarkHistory) [[unlikely]] {
+                TheMarkHistory().Copied(dst_addr, copy.size);
+            }
         }
         if (item.pushed) {
             // sotc: SOTC_RB_PUSH: the page bits are cleared in SubtractDownloaded, only for pages
@@ -1986,13 +2031,13 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
             device_addr, size, SotcStats::current_program.load(std::memory_order_relaxed));
         Core::MemoryManager::NoteHostWrite(
             device_addr, size, 8, reinterpret_cast<u64>(__builtin_return_address(0)));
-        AddGpuModified(device_addr, size);
+        AddGpuModified(device_addr, size, __builtin_return_address(0));
         RecordCurrentWrite(device_addr, size);
     }
     return {arena, arena->Offset(device_addr)};
 }
 
-void BufferCache::AddGpuModified(VAddr addr, u64 size) {
+void BufferCache::AddGpuModified(VAddr addr, u64 size, const void* caller) {
     MarkInflightReadbacksDirty(addr, size);
     // sotc: SOTC_GPUMOD_WATCH=<address>: who marks it as GPU-written (first 40 times).
     static const VAddr env_watch = [] {
@@ -2039,6 +2084,12 @@ void BufferCache::AddGpuModified(VAddr addr, u64 size) {
                 write_ticks[page] = mark;
             }
         }
+    }
+    if (kMarkHistory) [[unlikely]] {
+        TheMarkHistory().Mark(addr, size, SotcStats::current_program.load(std::memory_order_relaxed),
+                              caller, grew, [this](u64 from, void* out, u64 bytes) {
+                                  return memory->TryReadBacking(from, out, bytes);
+                              });
     }
     if (!clean_pages_used || size == 0 || (!grew && nogrow_skip)) {
         return;

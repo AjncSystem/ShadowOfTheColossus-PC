@@ -30,6 +30,7 @@
 #include "common/decoder.h"
 #include "core/signals.h"
 #include "shader_recompiler/ir/passes/srt.h"
+#include "video_core/mark_history.h"
 #include "video_core/page_manager.h"
 #include "video_core/sotc_stats.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -155,6 +156,9 @@ void RegisterGuestStack(VAddr address, u64 size) {
         auto lk = LockStacksExclusive(); // in-flight SignalImpl::Protect calls hold it shared
         g_guest_stacks += std::make_pair(boost::icl::interval<VAddr>::right_open(begin, end), 1u);
     }
+    if (kMarkHistory) [[unlikely]] {
+        TheMarkHistory().StackStart(begin, end);
+    }
     // Protects that computed their ranges before the insert have finished their host protect
     // (they held the lock shared); later ones see the range. Make it accessible now.
     Core::Memory::Instance()->GetAddressSpace().Protect(begin, end - begin,
@@ -170,6 +174,9 @@ void UnregisterGuestStack(VAddr address, u64 size) {
     {
         auto lk = LockStacksExclusive();
         g_guest_stacks -= std::make_pair(boost::icl::interval<VAddr>::right_open(begin, end), 1u);
+    }
+    if (kMarkHistory) [[unlikely]] {
+        TheMarkHistory().StackEnd(begin, end);
     }
     // The pages were left accessible while they were a stack: give the tracker its protection
     // back, or CPU writes there would go unnoticed (pages still used by another stack stay).

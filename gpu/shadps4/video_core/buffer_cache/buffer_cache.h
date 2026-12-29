@@ -252,6 +252,8 @@ private:
         bool pushed = false;
         /// sotc: a GPU write landed on this region while the readback was in flight.
         bool dirty = false;
+        /// sotc: SOTC_MARK_HISTORY: when it was gathered.
+        u64 gathered_ms = 0;
     };
     /// Collects what a readback of [device_addr, +size) and the hot readbacks must copy. Returns
     /// the bytes to download. sotc: the ranges stay in the GPU-modified set until the caller
@@ -457,7 +459,7 @@ private:
     bool clean_pages_used = false;
     std::atomic<u64> clean_map_generation{};
     std::atomic<bool> async_uploads{}; ///< sotc: copies into staging memory still running
-    void AddGpuModified(VAddr addr, u64 size);
+    void AddGpuModified(VAddr addr, u64 size, const void* caller);
 
     /// GPU writes recorded into the command buffer still being built (tick current_writes_tick).
     RangeSet current_writes;

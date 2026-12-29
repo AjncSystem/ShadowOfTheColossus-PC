@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "bbport_write_log.h"
+#include "video_core/mark_history.h" // before windows.h (its min and max macros)
 
 #include <array>
 #include <atomic>
@@ -117,6 +118,9 @@ void Record(std::uint64_t address, const void* data, std::uint64_t size, Source 
 
 extern "C" void bbgpu_dump_guest_writes(void* ucontext) {
     using namespace BbWriteLog;
+    if (VideoCore::kMarkHistory) {
+        std::fputs(VideoCore::TheMarkHistory().CrashReport().c_str(), stderr);
+    }
     if (Mode() == 0) {
         return;
     }

@@ -360,6 +360,13 @@ add_executable(upscaler-support-test EXCLUDE_FROM_ALL ../tests/test_upscaler_sup
 target_include_directories(upscaler-support-test PRIVATE shim)
 target_compile_options(upscaler-support-test PRIVATE -UNDEBUG)
 
+# sotc: the origin of the GPU marks behind stale readbacks (SOTC_MARK_HISTORY); no game, no GPU.
+find_package(Threads REQUIRED)
+add_executable(mark-history-test EXCLUDE_FROM_ALL ../tests/test_mark_history.cpp)
+target_include_directories(mark-history-test PRIVATE shadps4)
+target_compile_options(mark-history-test PRIVATE -UNDEBUG)
+target_link_libraries(mark-history-test PRIVATE Threads::Threads)
+
 # sotc: the game's memory in the crash report (src/runtime_crash_memory.c); no game, no GPU.
 add_executable(crash-memory-test EXCLUDE_FROM_ALL ../tests/test_crash_memory.c ../src/runtime_crash_memory.c)
 set_target_properties(crash-memory-test PROPERTIES C_STANDARD 11)

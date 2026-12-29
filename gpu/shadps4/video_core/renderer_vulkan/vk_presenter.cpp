@@ -896,6 +896,12 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     SotcStats::warmup_finished.store(true, std::memory_order_relaxed);
     warming.store(false, std::memory_order_relaxed);
     painter.join();
+    if (const char* only = std::getenv("SOTC_WARMUP_ONLY"); only && *only == '1') {
+        SaveDriverCacheAtExit();
+        std::fprintf(stderr, "SOTC standalone warm-up complete\n");
+        std::fflush(stderr);
+        std::_Exit(0);
+    }
 }
 
 Presenter::~Presenter() {

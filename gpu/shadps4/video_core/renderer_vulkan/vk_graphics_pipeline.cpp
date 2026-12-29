@@ -599,8 +599,13 @@ GraphicsPipeline::GraphicsPipeline(
     // In practice, we use dynamic state for all of it.
     constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
 
+    static const bool feedback_enabled = std::getenv("SOTC_CACHE_FEEDBACK") != nullptr;
+    vk::PipelineCreationFeedback feedback{};
+    const vk::PipelineCreationFeedbackCreateInfo feedback_info{
+        .pNext = &pipeline_rendering_ci, .pPipelineCreationFeedback = &feedback,
+    };
     const vk::GraphicsPipelineCreateInfo pipeline_info = {
-        .pNext = &pipeline_rendering_ci,
+        .pNext = feedback_enabled ? static_cast<const void*>(&feedback_info) : &pipeline_rendering_ci,
         .stageCount = static_cast<u32>(shader_stages.size()),
         .pStages = shader_stages.data(),
         .pVertexInputState = !instance.IsVertexInputDynamicState() ? &vertex_input_info : nullptr,
@@ -635,6 +640,11 @@ GraphicsPipeline::GraphicsPipeline(
         const DriverCacheGate::Use cache_use; // sotc: not while the driver cache is being read
         return device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
     }();
+    if (feedback_enabled && pipeline_result == vk::Result::eSuccess) {
+        std::fprintf(stderr, "SOTC graphics cache feedback %zu flags %u ns %llu\n",
+                     std::hash<GraphicsPipelineKey>{}(key), static_cast<u32>(feedback.flags),
+                     static_cast<unsigned long long>(feedback.duration));
+    }
     if (pipeline_result != vk::Result::eSuccess && preloading) {
         // sotc: the driver can refuse a pipeline rebuilt from the cache (ErrorUnknown on AMD).
         // Left without a handle, the preload drops it and the game compiles it when it is drawn.

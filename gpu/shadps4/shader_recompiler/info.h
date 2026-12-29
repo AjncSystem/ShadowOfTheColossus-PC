@@ -89,6 +89,7 @@ struct InfoPersistent {
 };
 
 struct Info : InfoPersistent {
+    bool archive_candidate{}; // transient, never serialized
     struct AttributeFlags {
         bool Get(IR::Attribute attrib, u32 comp = 0) const {
             return flags[Index(attrib)] & (1 << comp);

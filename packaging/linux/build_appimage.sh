@@ -29,6 +29,8 @@ mkdir -p "$app/bin/gpu" "$app/lib"
 install -m755 packaging/linux/AppRun "$appdir/AppRun"
 install -m644 sotc.py LICENSE CHANGELOG.md "$app/"
 cp -r scripts "$app/"
+install -m644 tools/archive_warmup.py "$app/scripts/"
+install -m755 out/csdr/release/sotc-csdr "$app/bin/"
 find "$app/scripts" -name __pycache__ -prune -exec rm -rf {} +
 mkdir -p "$app/launcher"
 install -m644 launcher/sotc_*.py launcher/sotc.png launcher/window_icon.png "$app/launcher/"

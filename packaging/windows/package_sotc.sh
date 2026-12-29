@@ -14,7 +14,8 @@ export PATH="$MSYS2_ROOT/clang64/bin:$MSYS2_ROOT/usr/bin:$PATH"
 python=${WINPYTHON:-/c/PyBuild312/python.exe}
 "$python" -m PyInstaller --version >/dev/null || { echo "Need PyInstaller in $python (WINPYTHON)" >&2; exit 1; }
 # The scripts run inside SotC.exe (--script): the standard modules they import come along.
-hidden=()
+cargo build --locked --release --manifest-path tools/csdr/Cargo.toml --target-dir out/csdr
+hidden=(--hidden-import tempfile --hidden-import winreg)
 for module in argparse base64 collections hashlib json re shutil struct; do
     hidden+=(--hidden-import "$module")
 done
@@ -29,6 +30,8 @@ done
 dest=out/stage/SotC-PC
 rm -rf -- out/stage
 mkdir -p "$dest/bin" "$dest/scripts" "$dest/launcher"
+cp tools/archive_warmup.py "$dest/scripts/"
+cp out/csdr/release/sotc-csdr.exe "$dest/bin/"
 cp -r out/pyi-dist/SotC/. "$dest/"
 cp launcher/sotc.ico launcher/sotc.png launcher/window_icon.png "$dest/launcher/"
 # The launcher theme's fonts (Cinzel, Inter: SIL Open Font License, licences next to them).

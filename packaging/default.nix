@@ -15,6 +15,7 @@ let
   assetDirs = [ "scripts" "fsr4_shaders" "launcher" ] ++ lib.optional fsr411 "fsr4_411";
   # Only what the package needs (the tree also holds builds, profiles and captures).
   wanted = [
+    "sotc.py" "tools" "tools/archive_warmup.py" "out/csdr" "out/csdr/release" "out/csdr/release/sotc-csdr"
     "run.sh" "out" "out/bb-probe" "out/bb-gpu-capabilities" "out/gpu" "out/gpu/libbbgpu.so"
   ] ++ assetDirs;
   src = builtins.path {
@@ -77,8 +78,10 @@ pkgs.stdenv.mkDerivation {
     runHook preInstall
     d=$out/share/bbport
     mkdir -p $d/bin $out/bin
-    cp run.sh $d/
+    cp run.sh sotc.py $d/
     cp -r scripts fsr4_shaders launcher $d/
+    install -m644 tools/archive_warmup.py $d/scripts/
+    install -m755 out/csdr/release/sotc-csdr $d/bin/
     # FSR 4.1.1 models only with BB_PACKAGE_FSR411=1 (see above); otherwise run.sh finds them in
     # the data directory (~/.local/share/bbport/fsr4_411).
     if [ -d fsr4_411 ]; then

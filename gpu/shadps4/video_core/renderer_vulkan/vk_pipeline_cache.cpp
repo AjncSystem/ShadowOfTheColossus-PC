@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <unordered_set>
 #include "bbport_toggles.h"
 #include "common/elf_info.h"
@@ -24,6 +25,7 @@
 #include "core/memory.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/info.h"
+#include "shader_recompiler/archive_layout.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/runtime_info.h"
@@ -573,9 +575,14 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     if (DriverCacheEnabled()) {
         const auto path = DriverCachePath();
         if (std::FILE* f = Common::FS::OpenCFile(path, Common::FS::FileAccessMode::Read)) {
-            std::fseek(f, 0, SEEK_END);
-            const long size = std::ftell(f);
+            // Windows long is 32 bits. Archive warmups can exceed 2 GiB.
+#ifdef _WIN32
+            const auto size = _fseeki64(f, 0, SEEK_END) == 0 ? _ftelli64(f) : -1;
+            _fseeki64(f, 0, SEEK_SET);
+#else
+            const auto size = std::fseek(f, 0, SEEK_END) == 0 ? std::ftell(f) : -1L;
             std::fseek(f, 0, SEEK_SET);
+#endif
             if (size > 0) {
                 driver_cache_data.resize(static_cast<size_t>(size));
                 if (std::fread(driver_cache_data.data(), 1, driver_cache_data.size(), f) !=
@@ -923,8 +930,7 @@ bool PipelineCache::AsyncPipelineEligible() const {
 
 // sotc: SOTC_ASYNC_PRELOAD=0 builds the cached pipelines at boot on the command processor, one
 // after the other, as before. With an empty driver cache (a driver update) that took ~100 s of
-// black window; the workers now build them while the game starts, and a draw whose pipeline is
-// not built yet is skipped (a compute bind waits for it, as for any deferred compute pipeline).
+// black window. Workers run in parallel. SOTC_WAIT_PRELOAD=1 waits for graphics at boot.
 bool PipelineCache::AsyncPreloadEnabled() const {
     static const bool enabled = [] {
         const char* v = std::getenv("SOTC_ASYNC_PRELOAD");
@@ -939,6 +945,7 @@ void PipelineCache::QueueAsyncPipeline(u64 hash,
     job->key = graphics_key;
     job->hash = hash;
     if (preloaded) {
+        preload_graphics_pending.fetch_add(1, std::memory_order_relaxed);
         job->preloaded = true;
         job->sdata = *preloaded; // the cached vertex layout the pipeline is built from
     } else if (!instance.IsVertexInputDynamicState()) {
@@ -1029,8 +1036,13 @@ void PipelineCache::AsyncPipelineWorker(std::stop_token token) {
         LogSlowBuild("graphics", graphics_start);
         SotcStats::frame_compiles.fetch_add(1, std::memory_order_relaxed);
         std::scoped_lock lock{async_mutex};
+        const bool preloaded = job->preloaded;
         async_done.push_back(std::move(job));
         async_done_count.fetch_add(1, std::memory_order_release);
+        if (preloaded) {
+            preload_graphics_pending.fetch_sub(1, std::memory_order_release);
+            preload_graphics_pending.notify_one();
+        }
     }
 }
 
@@ -1183,6 +1195,7 @@ void PipelineCache::TranslateOnWorker(AsyncPipelineJob::Translate& t,
                                       Shader::Pools& worker_pools) {
     if (!t.program) {
         t.new_program = std::make_unique<Program>(t.hw_stage, t.sw_stage, params);
+        t.new_program->info.archive_candidate = t.archive_candidate;
         t.module = CompileModule(t.new_program->info, runtime_info, params.code, 0, binding,
                                  &worker_pools, &t.spv);
         t.spec.emplace(t.new_program->info, runtime_info, profile, t.start);
@@ -1399,6 +1412,141 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     last_graphics_pipeline = it->second.get();
     last_graphics_params = params;
     return it->second.get();
+}
+
+// Standalone run only. Archive shaders have no live descriptor tables. Warm the
+// Vulkan driver, never publish their speculative layouts to the game's maps.
+void PipelineCache::WarmUpArchiveComputes() {
+    const char* path = std::getenv("SOTC_ARCHIVE_COMPUTES");
+    const char* only = std::getenv("SOTC_WARMUP_ONLY");
+    if (!only || std::strcmp(only, "1") != 0) {
+        return;
+    }
+    if (!path) {
+        if (const auto* graphics = std::getenv("SOTC_ARCHIVE_GRAPHICS")) {
+            WarmUpArchiveGraphics(graphics);
+        }
+        return;
+    }
+    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+    u32 magic{}, count{};
+    auto read = [&](auto& value) {
+        return bool(file.read(reinterpret_cast<char*>(&value), sizeof(value)));
+    };
+    if (!read(magic) || magic != 0x32574353 || !read(count) || !count || count > 65536) {
+        std::fprintf(stderr, "SOTC invalid compute manifest\n");
+        std::_Exit(2);
+    }
+    struct Entry {
+        u64 hash;
+        Shader::RuntimeInfo runtime;
+        std::vector<u32> code;
+        Shader::ArchiveParticleLayout particle;
+    };
+    std::vector<Entry> entries;
+    const auto saved = runtime_infos[u32(SwStage::Compute)];
+    for (u32 i = 0; i < count; ++i) {
+        u64 hash{};
+        std::array<u32, 6> fields{};
+        Shader::ArchiveParticleLayout particle{};
+        if (!read(hash) || !read(fields) || !read(particle) || particle.emitter > 512 ||
+            particle.particle > 512 || particle.role > 3) {
+            std::_Exit(2);
+        }
+        const auto [rsrc1, rsrc2, x, y, z, bytes] = fields;
+        if (!hash || !x || !y || !z || x > 1024 || y > 1024 || z > 1024 || x * y * z > 1024 ||
+            bytes < 8 || bytes > 262144 || bytes % 4 || file.tellg() > 256 * 1024 * 1024) {
+            std::_Exit(2);
+        }
+        std::vector<u32> code(bytes / 4);
+        if (!file.read(reinterpret_cast<char*>(code.data()), bytes) || code[0] != 0xbeeb03ff) {
+            std::_Exit(2);
+        }
+        if (program_cache.contains(hash)) {
+            continue;
+        }
+        AmdGpu::ComputeProgram cs{};
+        const u32 regs[]{rsrc1, rsrc2};
+        static_assert(sizeof(cs.settings) == sizeof(regs));
+        std::memcpy(&cs.settings, regs, sizeof(regs));
+        cs.num_thread_x.full = x;
+        cs.num_thread_y.full = y;
+        cs.num_thread_z.full = z;
+        cs_override = &cs;
+        entries.push_back({hash, BuildRuntimeInfo(HwStage::Compute, SwStage::Compute),
+                           std::move(code), particle});
+        cs_override = nullptr;
+    }
+    runtime_infos[u32(SwStage::Compute)] = saved;
+    std::atomic<u32> next{}, built{}, translated{};
+    SotcStats::warmup_done.store(0);
+    SotcStats::warmup_total.store(static_cast<u32>(entries.size()));
+    std::vector<std::jthread> workers;
+    for (size_t n = 0; n < std::max<size_t>(1, async_workers.size()); ++n) {
+        workers.emplace_back([&] {
+            for (;;) {
+                const auto index = next.fetch_add(1);
+                if (index >= entries.size()) {
+                    return;
+                }
+                const auto& entry = entries[index];
+                const auto compile = [&](u32 trial) {
+                    Shader::archive_trial = trial;
+                    AsyncPipelineJob::Translate t{};
+                    t.archive_candidate = true;
+                    t.hw_stage = HwStage::Compute;
+                    t.sw_stage = SwStage::Compute;
+                    t.hash = entry.hash;
+                    t.runtime_info = entry.runtime;
+                    t.code = entry.code;
+                    Shader::archive_particle = entry.particle;
+                    RunAsyncTranslate(t);
+                    if (!t.failed && t.module) {
+                        ++translated;
+                        if (std::getenv("SOTC_ARCHIVE_REPORT")) {
+                            std::fprintf(stderr, "SOTC compute stage %016llx %016llx\n",
+                                         static_cast<unsigned long long>(t.hash),
+                                         static_cast<unsigned long long>(
+                                             XXH3_64bits(t.spv.data(), t.spv.size() * 4)));
+                        }
+                        ComputePipeline::SerializationSupport data{};
+                        const ComputePipelineKey key{HashCombine(t.hash, 0)};
+                        {
+                            ComputePipeline candidate(instance, scheduler, desc_heap, profile,
+                                                      *pipeline_cache, key, t.new_program->info,
+                                                      t.module, data, true);
+                            if (candidate.Handle()) {
+                                ++built;
+                            }
+                        }
+                        instance.GetDevice().destroyShaderModule(t.module);
+                    }
+                };
+                const u32 trials = entry.particle.role ? 6 : 5;
+                Shader::archive_extra_trials = 0;
+                for (u32 trial = 0; trial < trials; ++trial) {
+                    compile(trial);
+                }
+                for (u32 i = 0; i < Shader::archive_extra_trials; ++i) {
+                    compile(8 + i);
+                }
+                const auto done = ++SotcStats::warmup_done;
+                if (done % 256 == 0) {
+                    std::fprintf(stderr, "SOTC archive progress %u/%zu\n", done, entries.size());
+                }
+            }
+        });
+    }
+    workers.clear();
+    SotcStats::warmup_total.store(0);
+    std::fprintf(stderr, "SOTC archive compute: %u unique, %zu cached, %u translated, %u built\n",
+                 count, count - entries.size(), translated.load(), built.load());
+    if (!entries.empty() && !built.load()) {
+        std::_Exit(2);
+    }
+    if (const char* graphics = std::getenv("SOTC_ARCHIVE_GRAPHICS")) {
+        WarmUpArchiveGraphics(graphics);
+    }
 }
 
 void PipelineCache::PrefetchCompute(const AmdGpu::ComputeProgram& cs) {

@@ -5,6 +5,9 @@ on Linux. Players: see `docs/sotc/README-SotC.md` (it ships in the package as `R
 
 ## Build
 
+Install a current stable Rust toolchain with Cargo for the archive decoder.
+The Windows package includes the decoder, so players do not need Rust.
+
 Install [MSYS2](https://www.msys2.org) (`winget install MSYS2.MSYS2`), open the
 **MSYS2 CLANG64** shell and install the toolchain and libraries (the counterpart of
 `shell.nix`):

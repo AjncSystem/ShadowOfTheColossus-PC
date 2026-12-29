@@ -4067,7 +4067,13 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                         self.root.destroy()
                         return
                 else:
-                    if 'Entering original x86-64 code' in item:
+                    if item.startswith('Compiling layout '):
+                        progress = item.split()
+                        if len(progress) == 5 and progress[2].isdigit() and progress[4].isdigit():
+                            self.status.configure(text=_('Compilando pipelines gráficos ({} de {})…',
+                                                         'Compiling pipelines ({} of {})…').format(
+                                                             progress[2], progress[4]), fg=GOLD)
+                    elif 'Entering original x86-64 code' in item:
                         self.status.configure(text=_('O jogo está rodando.', 'The game is running.'), fg=GOLD)
                     self.append(item)
         except queue.Empty:

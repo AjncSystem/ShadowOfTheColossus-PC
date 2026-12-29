@@ -34,8 +34,11 @@ Este pacote **não contém o jogo nem firmware da Sony**. Você precisa ter os s
 4. Clique em **JOGAR**.
 
 A tela **Jogar** confere tudo antes: a versão do jogo, os módulos de som, os saves e a placa de vídeo.
-Na primeira vez a imagem do jogo é preparada, o que leva alguns segundos. Isso só se repete
-quando o jogo ou os módulos mudam. Os saves e o cache de shaders ficam em `user/`.
+Na primeira vez o lançador prepara a imagem do jogo e compila os pipelines Vulkan em quatro
+etapas antes de abrir a janela do jogo. Isso pode levar vários minutos e usar alguns GB em disco.
+Não é preciso jogar antes. Nas próximas vezes o lançador reutiliza o cache. Mudanças no jogo,
+no port, nas opções gráficas ou no driver podem exigir uma nova compilação. O ganho varia
+conforme a placa e o driver. Os saves e o cache ficam em `user/`.
 
 Sem o lançador, `SotC.bat` faz o mesmo lendo `sotc.ini`. `SotC.exe --play` abre o jogo direto
 com as últimas opções do lançador, o que serve para atalhos e para o Steam. O botão "Atalho para

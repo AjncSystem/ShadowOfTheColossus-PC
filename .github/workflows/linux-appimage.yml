@@ -31,7 +31,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git file xz-utils \
-            build-essential gcc g++ cmake ninja-build pkg-config nasm patchelf \
+            build-essential gcc g++ cmake ninja-build pkg-config nasm patchelf cargo \
             python3 python3-tk python3-pil python3-pil.imagetk \
             libvulkan-dev glslang-tools libvulkan-memory-allocator-dev libfmt-dev libboost-dev \
             libxxhash-dev libzydis-dev libsdl3-dev \

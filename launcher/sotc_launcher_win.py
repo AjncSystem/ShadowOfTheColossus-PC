@@ -76,7 +76,7 @@ def settings_file():
 from sotc_modes import GAMES  # noqa: E402
 GAME_ID = 'CUSA08809'
 SYS_MODULES = ('libSceUlt.sprx', 'libSceNgs2.sprx')
-VERSION = '0.81.3'
+VERSION = '0.81.4'
 # sotc: the port version whose shader translation the cache holds (clear_shader_cache_after_update).
 # Raise it to the new VERSION in a release that changes how shaders are translated or stored
 # (shader_recompiler/, the SPIR-V emitters, vk_pipeline_serialization.cpp versions, cache_storage
@@ -218,7 +218,7 @@ def windows_language():
 APP_DEFAULTS = {'ui_language': '', 'game_dir': str(PORT_DIR.parent / GAME_ID), 'sys_modules': '', 'sound_firmware': False, 'audio_channels': 'auto', 'audio_lfe': True, 'audio_device': '',
                 'user_dir': '', 'af16': True, 'textures': 'high', 'hdr': False, 'window_icon_file': '', 'fps60': False, 'fps_mode': '30', 'fps_dynamic': False, 'button_icons': 'ps', 'fullscreen': False,
                 'present_mode': 'Mailbox', 'language': '', 'player_name': '', 'show_fps': False,
-                'readbacks': '', 'extra_env': '', 'debug_menu': False, 'debug_watch': False, 'rb_hot': False, 'skip_logos': True, 'skip_film': False, 'close_on_play': False, 'gamepad': '', 'rumble': True,
+                'readbacks': '', 'extra_env': '', 'debug_menu': False, 'debug_watch': False, 'rb_hot': False, 'skip_logos': True, 'skip_film': False, 'gamepad': '', 'rumble': True,
                 'output_res': '1920x1080', 'upscaler': 'fsr1', 'sharpness': '250', 'enhance': '0', 'mouse': True,
                 'mouse_sens': '1.0', 'mouse_invert': False, 'neo': False, 'fx_vignette': True,
                 'fx_fog': True, 'fx_ssao': True, 'fx_motionblur': False, 'engine_cvars': '', 'perf_culling': True,
@@ -1539,6 +1539,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         # First start, or the game folder is gone: the setup screen asks for it.
         if not self.app.get('setup_done') or not game_info(self.var('game_dir').get()):
             root.after(50, self.show_setup)
+        self.closing = False
         root.protocol('WM_DELETE_WINDOW', self.close)
         if self.app.get('setup_done') and self.app.get('news_seen') != VERSION:
             root.after(600, self.show_news)
@@ -2683,7 +2684,6 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.section(f, _('Lançador', 'Launcher'), top=4)
         self.row(f, _('Idioma do lançador', 'Launcher language'), self.choice(f, 'ui_language', UI_LANGUAGES),
                  _('Vale na próxima vez que o lançador abrir.', 'Applies when the launcher opens again.'))
-        self.check(f, 'close_on_play', _('Fechar o lançador quando o jogo abrir', 'Close the launcher when the game starts'))
         # The tray, updates and shortcuts are Windows ones (the notification area, the release zip, a
         # .lnk); the AppImage has none of them.
         if IS_WINDOWS:
@@ -3999,8 +3999,6 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.stop_button.configure(state='normal')
         self.status.configure(text=_('Preparando o jogo; ele abre na própria janela…',
                                      'Preparing the game; it opens in its own window…'), fg=GOLD)
-        if self.app.get('close_on_play'):
-            self.root.after(5000, self.root.destroy)
 
     def read_output(self, process):
         # The output also goes to user/last_run.log, so a crash can be looked at afterwards.
@@ -4065,6 +4063,9 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                     self.stop_button.configure(state='disabled')
                     self.refresh_status()
                     self.exit_backup()
+                    if self.closing:  # closed during the game (close()): its log and backup are done
+                        self.root.destroy()
+                        return
                 else:
                     if 'Entering original x86-64 code' in item:
                         self.status.configure(text=_('O jogo está rodando.', 'The game is running.'), fg=GOLD)
@@ -4234,6 +4235,12 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             self.collect()
         except Exception:  # never keep the window open over a settings problem
             pass
+        if self.process:
+            # sotc (#564): this process writes the game's log and, when it ends, the crash copy and the
+            # saves backup. Leaving now lost all three: only the window goes, drain_output ends it.
+            self.closing = True
+            self.root.withdraw()
+            return
         self.root.destroy()
 
 

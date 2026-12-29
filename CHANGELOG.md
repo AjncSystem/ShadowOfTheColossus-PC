@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.81.4 — 2026-12-29
+- 📝 **Opção "Fechar o lançador quando o jogo abrir" removida**: com ela ligada, o registro da partida parava depois de cinco segundos. Se o jogo caísse, o relatório vinha vazio, e o backup dos saves ao fechar não era feito (#564). Quem a tinha ligada não precisa mudar nada.
+- 📝 **Fechar o lançador durante o jogo não perde mais o registro**: a janela some, mas ele continua em segundo plano até o jogo terminar, grava o registro e o backup dos saves e só então sai.
+
+### English
+- 📝 **"Close the launcher when the game starts" removed**: with it on, the session's log stopped after five seconds. If the game crashed, the report came out empty, and the saves backup on exit was not made (#564). If you had it on, there is nothing to change.
+- 📝 **Closing the launcher during the game no longer loses the log**: the window goes away, but it stays in the background until the game ends, writes the log and the saves backup, and only then exits.
+
 ## 0.81.3 — 2026-12-28
 - 🛡️ **Proteção contra a queda depois dos créditos**: resultados da placa de vídeo, cheios de zeros, voltavam por cima das anotações que o jogo guarda sobre a própria memória, e ele fechava. O port já tinha uma proteção contra isso, mas ela só cobria a primeira parte dessa memória; agora cobre também as partes que o jogo acrescenta depois. No teste, o final inteiro caía em 2 de 4 rodadas; com a correção, nenhuma queda em 5, e o registro mostra a proteção agindo em 3 delas. **Ainda não é a correção final**: a proteção salva as anotações, mas a cópia velha ainda acontece e pode estragar outros dados (vimos um erro desses, sem queda, em 2 das 5 rodadas; a ligação é provável, não provada). A correção da origem está em teste. Sem perda de FPS no teste. `SOTC_GUARD_BY_PIECES=0` volta ao antigo.
 - 🛡️ **Queda por falta de páginas de memória** (#558): um ajuste nosso no gerenciador de memória do jogo pedia páginas demais e não tentava a segunda reserva de memória. Um jogador caía nos créditos com esse erro. Se as duas reservas acabarem, o jogo ainda pode fechar.

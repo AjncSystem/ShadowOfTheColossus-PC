@@ -12,6 +12,7 @@
 #include "runtime_render_window.h"
 #include "gpu/bbgpu.h"
 #include "gpu/sotc/sotc_patches.h"
+#include "runtime_probe_lock.h"
 #if !defined(__x86_64__) || !defined(__GNUC__)
 #error This prototype requires x86-64 GCC or Clang (including MinGW).
 #endif
@@ -1933,6 +1934,9 @@ static void choose_tsc(void) {
 #endif
 /* sotc: SSE4a and red-zone patches of the eboot (gpu/sotc), described by scripts/sotc_cpu.py. */
 #define SOTC_TRAMPOLINE_SIZE (UINT64_C(16) << 20)
+/* The end of that area: the light probe lock's code (runtime_probe_lock.c), then the command line. */
+#define SOTC_CMDLINE_ROOM 16384
+#define SOTC_PROBE_LOCK_ROOM 4096
 #ifndef _WIN32
 /* sotc (Linux): counterparts of the Windows exception paths above.
  * The image below 2 GiB: Shadow of the Colossus packs pointers to its static data into 31 bits.
@@ -2087,8 +2091,8 @@ static void apply_sotc_cpu_patches(const char *path, const Segment *segments, ui
     for (uint64_t s=0;s<count && n<32;++s)
         if (segments[s].flags&1)
             code[n++]=(SotcCodeSegment){segments[s].address,segments[s].size};
-    /* The last 16 KiB of the trampoline area hold the engine command line (apply_sotc_cmdline). */
-    SotcPatchRequest request={image,size,image+round_page(size),SOTC_TRAMPOLINE_SIZE-16384,eh,eh_size,
+    /* The last 20 KiB of the trampoline area are taken: see SOTC_PROBE_LOCK_ROOM. */
+    SotcPatchRequest request={image,size,image+round_page(size),SOTC_TRAMPOLINE_SIZE-SOTC_CMDLINE_ROOM-SOTC_PROBE_LOCK_ROOM,eh,eh_size,
                               code,n,offsets,(uint32_t)functions,tables,(uint32_t)table_count,eboot_end,NULL};
 #ifdef _WIN32
     request.tsc_clock=tsc_clock;
@@ -2114,7 +2118,7 @@ static void apply_sotc_cmdline(const char *path, uint64_t size) {
     char magic[8];
     if (!f || fread(magic,1,8,f)!=8 || memcmp(magic,"SOTCCMD1",8)) fail("bad --sotc-cmdline file (run scripts/sotc_modes.py)");
     uint64_t lea=read64(f);
-    char text[16384];
+    char text[SOTC_CMDLINE_ROOM];
     size_t length=fread(text,1,sizeof(text)-1,f);
     fclose(f);
     text[length]=0;
@@ -2762,6 +2766,9 @@ int main(int argc, char **argv) {
     if (sotc_cpu) apply_sotc_cpu_patches(sotc_cpu, segments, ns, size);
     else if (cpu_needs_bmi_emulation) fail("this CPU needs the CPU patches (--sotc-cpu, run scripts/sotc_cpu.py)");
     if (sotc_cmdline) apply_sotc_cmdline(sotc_cmdline, size);
+    if (sotc_cpu) /* only given for Shadow of the Colossus */
+        runtime_probe_lock_install(image,size,image+round_page(size)+SOTC_TRAMPOLINE_SIZE-SOTC_CMDLINE_ROOM-SOTC_PROBE_LOCK_ROOM,
+                                   SOTC_PROBE_LOCK_ROOM);
     if (sotc_cpu) {
         install_heap_hook();
 #ifdef _WIN32  /* diagnostics (SOTC_POOL_LOCK_CHECK, SOTC_POOL_FREE_TRACE) on the Windows exception path */

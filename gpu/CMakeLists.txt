@@ -373,6 +373,12 @@ target_include_directories(mark-history-test PRIVATE shadps4)
 target_compile_options(mark-history-test PRIVATE -UNDEBUG)
 target_link_libraries(mark-history-test PRIVATE Threads::Threads)
 
+# sotc: which GPU marks go when a guest stack ends (SOTC_STACK_DROP_GPU); no game, no GPU.
+add_executable(stack-marks-test EXCLUDE_FROM_ALL ../tests/test_stack_marks.cpp)
+target_include_directories(stack-marks-test PRIVATE shadps4)
+target_compile_options(stack-marks-test PRIVATE -UNDEBUG)
+target_link_libraries(stack-marks-test PRIVATE Threads::Threads)
+
 # sotc: the game's memory in the crash report (src/runtime_crash_memory.c); no game, no GPU.
 add_executable(crash-memory-test EXCLUDE_FROM_ALL ../tests/test_crash_memory.c ../src/runtime_crash_memory.c)
 set_target_properties(crash-memory-test PROPERTIES C_STANDARD 11)

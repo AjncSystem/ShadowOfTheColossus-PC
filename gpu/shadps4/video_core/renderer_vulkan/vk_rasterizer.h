@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <unordered_map>
 
 #include "common/recursive_lock.h"
@@ -144,6 +145,14 @@ public:
     void MapMemory(VAddr addr, u64 size);
     void RegisterMemory(VAddr addr, u64 size);
     void UnmapMemory(VAddr addr, u64 size);
+    /// sotc: a guest stack ends, see VideoCore::UnregisterGuestStack.
+    bool IsStackGpuModified(VAddr addr, u64 size) {
+        return buffer_cache.IsRegionGpuModified(addr, size);
+    }
+    void DropStackGpuModified(VAddr addr, u64 size,
+                              const std::function<VideoCore::StackMarks::Copies()>& leave) {
+        buffer_cache.DropStackGpuModified(addr, size, leave);
+    }
 
     u64 Flush();
     void Finish();

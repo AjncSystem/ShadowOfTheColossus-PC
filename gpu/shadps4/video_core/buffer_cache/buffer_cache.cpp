@@ -210,6 +210,67 @@ void BufferCache::DropGpuModified(VAddr device_addr, u64 size) {
     });
 }
 
+void BufferCache::DropStackGpuModified(VAddr stack, u64 size,
+                                       const std::function<StackMarks::Copies()>& leave) {
+    liverpool->SendCommand<true>([this, stack, size, &leave] {
+        const SotcStats::SlowCommand slow_command{1};
+        const StackMarks::Copies copies = leave();
+        if (copies.empty()) {
+            return; // every page is still another stack's
+        }
+        const VAddr lo = copies.begin()->first;
+        const VAddr hi = copies.rbegin()->first + 4_KB;
+        std::vector<StackMarks::Range> marked;
+        {
+            std::unique_lock gpu_modified_lock{gpu_modified_mutex};
+            gpu_modified_ranges.ForEachInRange(
+                lo, hi - lo, [&](VAddr start, VAddr end) { marked.emplace_back(start, end); });
+        }
+        const auto result = StackMarks::Plan(copies, marked, stack, stack + size,
+                                             [this](VAddr from, void* out, u64 bytes) {
+                                                 return memory->TryReadBacking(from, out, bytes);
+                                             });
+        {
+            std::unique_lock gpu_modified_lock{gpu_modified_mutex};
+            for (const auto& [start, end] : result.drop) {
+                gpu_modified_ranges.Subtract(start, end - start);
+            }
+        }
+        u64 pages = 0;
+        for (const auto& [start, end] : result.drop) {
+            // Readbacks in flight copied the old bytes too.
+            MarkInflightReadbacksDirty(start, end - start);
+            for (VAddr page = Common::AlignDown(start, 4_KB); page < end; page += 4_KB) {
+                // A page that keeps GPU bytes stays protected: the next access reads only them.
+                if (!memory_tracker->IsRegionGpuModified(page, 4_KB) ||
+                    gpu_modified_ranges.Intersects(page, 4_KB)) {
+                    continue;
+                }
+                memory_tracker->UnmarkRegionAsGpuModified(page, 4_KB, false);
+                // The arena holds the old bytes: the guest's go up on the next use.
+                memory_tracker->MarkRegionAsCpuModified(page, 4_KB);
+                ++pages;
+            }
+        }
+        static u32 logged = 0;
+        if (!marked.empty() && (++logged <= 64 || (logged & (logged - 1)) == 0)) {
+            std::fprintf(stderr,
+                         "SOTC stack end: %#llx+%#llx, %zu GPU-written ranges (first %#llx+%#llx): "
+                         "dropped %llu bytes of the stack and %llu rewritten since, kept %llu "
+                         "unchanged and %llu unknown; %llu pages free of marks (%u so far)\n",
+                         static_cast<unsigned long long>(stack),
+                         static_cast<unsigned long long>(size), marked.size(),
+                         static_cast<unsigned long long>(marked[0].first),
+                         static_cast<unsigned long long>(marked[0].second - marked[0].first),
+                         static_cast<unsigned long long>(result.stack_bytes),
+                         static_cast<unsigned long long>(result.rewritten_bytes),
+                         static_cast<unsigned long long>(result.kept_bytes),
+                         static_cast<unsigned long long>(result.unknown_bytes),
+                         static_cast<unsigned long long>(pages), logged);
+        }
+    });
+}
+
 void BufferCache::MarkWriteAhead(VAddr addr) {
     static const u64 ahead = [] {
         const char* v = std::getenv("SOTC_WRITE_AHEAD_PAGES");
@@ -2084,6 +2145,11 @@ void BufferCache::AddGpuModified(VAddr addr, u64 size, const void* caller) {
                 write_ticks[page] = mark;
             }
         }
+    }
+    if (kStackDropGpu) {
+        TheStackMarks().Mark(addr, size, [this](u64 from, void* out, u64 bytes) {
+            return memory->TryReadBacking(from, out, bytes);
+        });
     }
     if (kMarkHistory) [[unlikely]] {
         TheMarkHistory().Mark(addr, size, SotcStats::current_program.load(std::memory_order_relaxed),

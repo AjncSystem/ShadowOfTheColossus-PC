@@ -32,6 +32,7 @@
 #include "shader_recompiler/ir/passes/srt.h"
 #include "video_core/mark_history.h"
 #include "video_core/page_manager.h"
+#include "video_core/stack_marks.h"
 #include "video_core/sotc_stats.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 
@@ -135,6 +136,9 @@ std::unique_lock<StackLock> LockStacksExclusive() {
 boost::icl::interval_map<VAddr, u32> g_guest_stacks;
 // Re-applies the tracker's protection to pages that stop being stack pages.
 std::function<void(VAddr, u64)> g_reapply_protection;
+// sotc: the buffer cache's side of a stack that ends, see UnregisterGuestStack.
+std::function<bool(VAddr, u64)> g_stack_gpu_modified;
+std::function<void(VAddr, u64, const std::function<StackMarks::Copies()>&)> g_stack_drop_gpu;
 // sotc (Linux): one-page queries for the loader's helper-thread read window (src/probe.c).
 std::function<bool(VAddr)> g_page_read_watched;
 std::function<bool(VAddr)> g_restore_page;
@@ -158,6 +162,21 @@ void RegisterGuestStack(VAddr address, u64 size) {
     // for the tracker too (never protected, never written back over).
     const VAddr begin = Common::AlignDown(address - GuestStackMargin, VAddr{4096});
     const VAddr end = Common::AlignUp(address + size, VAddr{4096});
+    if (kStackDropGpu) {
+        // sotc: from here on every GPU mark on these pages keeps a copy of the guest's bytes; the
+        // marks already there get theirs now, while the pages are still protected.
+        TheStackMarks().Track(begin, end);
+        for (VAddr page = begin; g_stack_gpu_modified && page < end; page += 4096) {
+            if (g_stack_gpu_modified(page, 4096)) {
+                TheStackMarks().Mark(
+                    page, 4096,
+                    [](VAddr from, void* out, u64 bytes) {
+                        return Core::Memory::Instance()->TryReadBacking(from, out, bytes);
+                    },
+                    true);
+            }
+        }
+    }
     {
         auto lk = LockStacksExclusive(); // in-flight SignalImpl::Protect calls hold it shared
         g_guest_stacks += std::make_pair(boost::icl::interval<VAddr>::right_open(begin, end), 1u);
@@ -177,17 +196,42 @@ void UnregisterGuestStack(VAddr address, u64 size) {
     }
     const VAddr begin = Common::AlignDown(address - GuestStackMargin, VAddr{4096});
     const VAddr end = Common::AlignUp(address + size, VAddr{4096});
-    {
-        auto lk = LockStacksExclusive();
-        g_guest_stacks -= std::make_pair(boost::icl::interval<VAddr>::right_open(begin, end), 1u);
+    const auto leave = [&] {
+        {
+            auto lk = LockStacksExclusive();
+            g_guest_stacks -=
+                std::make_pair(boost::icl::interval<VAddr>::right_open(begin, end), 1u);
+        }
+        if (kMarkHistory) [[unlikely]] {
+            TheMarkHistory().StackEnd(begin, end);
+        }
+        // The pages were left accessible while they were a stack: give the tracker its protection
+        // back, or CPU writes there would go unnoticed (pages still used by another stack stay).
+        if (g_reapply_protection) {
+            g_reapply_protection(begin, end - begin);
+        }
+    };
+    if (!kStackDropGpu) {
+        leave();
+        return;
     }
-    if (kMarkHistory) [[unlikely]] {
-        TheMarkHistory().StackEnd(begin, end);
+    // sotc: old GPU marks must not survive the stack (StackMarks says which are old). With marks
+    // in the range it all happens in one draw thread command: a guest access to a page protected
+    // again waits for that thread, so no readback comes before the old marks are gone, and no
+    // guest write comes between the comparison and the removal of a mark.
+    if (g_stack_gpu_modified && g_stack_gpu_modified(begin, end - begin)) {
+        g_stack_drop_gpu(address, size, [&] {
+            leave();
+            return TheStackMarks().Untrack(begin, end);
+        });
+        return;
     }
-    // The pages were left accessible while they were a stack: give the tracker its protection
-    // back, or CPU writes there would go unnoticed (pages still used by another stack stay).
-    if (g_reapply_protection) {
-        g_reapply_protection(begin, end - begin);
+    TheStackMarks().Forget(begin, end);
+    leave();
+    auto copies = TheStackMarks().Untrack(begin, end);
+    // A mark that came since the look above: judged by its copy, kept when it has none.
+    if (g_stack_gpu_modified && g_stack_gpu_modified(begin, end - begin)) {
+        g_stack_drop_gpu(address, size, [&] { return std::move(copies); });
     }
 }
 
@@ -735,6 +779,13 @@ struct SignalImpl : public PageManager::Impl {
         // sotc port: the C runtime re-applies protections itself when it splits views.
         g_reapply_protection = [this](VAddr address, u64 size) {
             ReapplyProtection(address, size);
+        };
+        g_stack_gpu_modified = [](VAddr address, u64 size) {
+            return rasterizer->IsStackGpuModified(address, size);
+        };
+        g_stack_drop_gpu = [](VAddr address, u64 size,
+                              const std::function<StackMarks::Copies()>& leave) {
+            rasterizer->DropStackGpuModified(address, size, leave);
         };
         g_page_read_watched = [this](VAddr address) { return PageReadWatched(address); };
         g_restore_page = [this](VAddr address) { return RestorePage(address); };

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <shared_mutex>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -25,6 +26,7 @@
 #include "video_core/buffer_cache/range_set.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
+#include "video_core/stack_marks.h"
 
 namespace AmdGpu {
 struct Liverpool;
@@ -105,6 +107,12 @@ public:
 
     /// sotc: forgets that the GPU wrote this range, without downloading it (unmap test).
     void DropGpuModified(VAddr device_addr, u64 size);
+
+    /// sotc: the guest stack [stack, stack + size) ends. In one draw thread command: leave()
+    /// takes its pages out of the registry, protects them again and returns their StackMarks
+    /// copies; then the GPU-written marks that are older than the guest's bytes are forgotten.
+    void DropStackGpuModified(VAddr stack, u64 size,
+                              const std::function<StackMarks::Copies()>& leave);
 
     /// Flushes any GPU modified buffer in the logical page range back to CPU memory.
     void ReadMemory(VAddr device_addr, u64 size, bool is_write = false, bool assume_locks = false);

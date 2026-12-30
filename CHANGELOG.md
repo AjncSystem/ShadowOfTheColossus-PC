@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.81.6 — 2026-12-29
+- 🛡️ **Queda em algumas trocas de cena**: o jogo percorria a lista de luzes enquanto outra parte dele tirava luzes da mesma lista. Agora uma espera a outra. Pegamos essa queda uma vez nos nossos testes. Com o momento forçado, a lista mudou durante a leitura 31 vezes em cerca de 4.700 tentativas; com a correção, nenhuma em cerca de 4.800. `SOTC_PROBE_LOCK=0` volta ao antigo.
+- 🛡️ **Queda depois dos créditos, na origem**: resultados antigos da placa de vídeo podiam ser copiados por cima de memória que o jogo já usava para outra coisa; a 0.81.3 só protegia parte dela. Agora o port confere se o jogo gravou algo ali depois e, se gravou, descarta o resultado antigo. Com a correção, o final completo passou 2 vezes em 2 sem queda e sem dado apagado; sem ela, uma rodada apagou cerca de 8 mil bytes. **Ainda não é prova**: o caso exato não se repetiu nas rodadas com a correção. `SOTC_STACK_DROP_GPU=0` volta ao antigo.
+- 🛡️ **Queda "Not enough watchers"**: corrigidos dois erros na contagem das páginas de memória que o port vigia. Vimos essa queda nos testes; que esses dois erros a causaram é provável, não provado.
+- ⚠️ **FPS**: com FPS ilimitado, o começo do final ficou cerca de 3% mais lento (de 63,5 para 61,4 FPS, média de 2 rodadas de cada). A 30 FPS não muda. Testado só em uma placa NVIDIA.
+
+### English
+- 🛡️ **Crash in some scene changes**: the game walked its list of lights while another part of it was removing lights from the same list. Now one waits for the other. We caught this crash once in our own tests. With the timing forced, the list changed during the reading 31 times in about 4,700 tries; with the fix, never in about 4,800. `SOTC_PROBE_LOCK=0` brings the old behaviour back.
+- 🛡️ **Crash after the credits, at the source**: old results from the graphics card could be copied over memory the game was already using for something else; 0.81.3 only protected part of it. The port now checks whether the game has written there since, and drops the old result if so. With the fix, the complete ending passed 2 out of 2 times with no crash and no data overwritten; without it, one run overwrote about 8,000 bytes. **This is not proof yet**: the exact case did not come up again in the runs with the fix. `SOTC_STACK_DROP_GPU=0` brings the old behaviour back.
+- 🛡️ **"Not enough watchers" crash**: two mistakes in how the port counts watched memory pages are fixed. We saw this crash in our tests; that these two mistakes caused it is likely, not proven.
+- ⚠️ **FPS**: with unlimited FPS, the start of the ending was about 3% slower (from 63.5 to 61.4 FPS, average of 2 runs each). At 30 FPS nothing changes. Tested on one NVIDIA card only.
+
 ## 0.81.5 — 2026-12-29
 - 🗿 **Luta final que não terminava**: em partidas iniciadas em 30 FPS e trocadas para 60 ou ilimitado durante o jogo, a última luta podia ficar presa: os guerreiros não faziam a cena seguinte e o final não começava. Com o FPS acima do alvo do jogo, alguns quadros não contavam tempo nenhum, e uma ordem dada ao personagem se perdia neles. Agora o tempo é dividido em partes menores. No teste, com o problema forçado, a luta prendeu em 2 de 4 rodadas; com a correção, em nenhuma de 4, e o final completo foi até o "FIM" em 3 de 3. `SOTC_STEP_TOLERANCE=0.5` volta ao antigo.
 - 🎞️ **Sem quadros parados depois dessa troca**: de 8% a 31% dos quadros saíam sem movimento ao trocar de 30 para 60 ou ilimitado durante o jogo; agora nenhum, nas mesmas medidas. A velocidade do jogo não muda.

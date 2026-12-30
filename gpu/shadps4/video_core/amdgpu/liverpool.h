@@ -555,6 +555,11 @@ private:
         VAddr address{};
         VAddr count_address{};
         const Vulkan::Pipeline* pipeline{};
+        /// sotc: BbToggle::InstanceLists: with list_pipeline the op is a run of indexed indirect
+        /// draws, one per argument offset in list_offsets (`offset` is not used). They share the
+        /// captured stages: both pipelines are permutations of the same shaders.
+        const Vulkan::Pipeline* list_pipeline{};
+        std::vector<u32> list_offsets;
         /// per changed chunk: its index, a 64-bit mask of the dwords that differ (two u32), then
         /// those dwords (BackAlloc / ExecuteBackOp)
         std::vector<u32> reg_chunks;
@@ -595,6 +600,13 @@ private:
     void SubmitDraw(bool is_indexed, u32 index_offset);
     void SubmitDrawIndirect(bool is_indexed, VAddr address, u32 offset, u32 stride, u32 max_count,
                             VAddr count_address, u16 vertex_sgpr_offset, u16 instance_sgpr_offset);
+    /// sotc: BbToggle::InstanceLists: the DrawIndexIndirect packets at the start of dcb that have
+    /// nothing between them that does anything: their argument offsets go to indirect_run. Returns
+    /// what follows the last one.
+    std::span<const u32> GatherIndirectRun(std::span<const u32> dcb);
+    /// sotc: the draws of indirect_run, as one operation when they can be.
+    void SubmitIndirectRun(u16 vertex_sgpr_offset, u16 instance_sgpr_offset);
+    std::vector<u32> indirect_run; ///< command processor thread only
     void SubmitDispatch(bool indirect, VAddr address, u32 offset, u32 size);
     BackOp& BackAlloc();
     void BackPublish(bool writes_memory);

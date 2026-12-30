@@ -323,6 +323,7 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
     infos.fill(nullptr);
     modules.fill(nullptr);
     fetch_shader = nullptr;
+    preload_list = false;
     graphics_key.Deserialize(ar);
 
     GraphicsPipeline::SerializationSupport sdata{};
@@ -346,6 +347,15 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
         if (!LoadPipelineStage(meta_ar, stage_idx)) {
             return false;
         }
+    }
+
+    if (preload_list && !instance.IsVertexInputDynamicState()) {
+        // sotc: BbToggle::InstanceLists: from a run with the extension. Not used without it, and
+        // its vertex input was never part of the pipeline.
+        infos.fill(nullptr);
+        modules.fill(nullptr);
+        fetch_shader = nullptr;
+        return true;
     }
 
     const auto [it, is_new] = graphics_pipelines.try_emplace(graphics_key);
@@ -440,6 +450,8 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
             module = CompileSPV(spv, instance.GetDevice());
         }
     }
+    preload_list |= spec.runtime_info.sw_stage == Shader::SwStage::Vertex &&
+                    spec.runtime_info.sw.vs.HasInstanceList(); // sotc: BbToggle::InstanceLists
     // The specialization must reference the cached program's info, not the temporary one.
     spec.info = &it_pgm.value()->info;
     it_pgm.value()->InsertPermut(module, std::move(spec), perm_idx);

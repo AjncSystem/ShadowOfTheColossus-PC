@@ -58,6 +58,11 @@ struct Program {
     ModuleList modules{};
     /// sotc: permutations being translated by a pipeline worker (SOTC_ASYNC_TRANSLATE).
     std::vector<Shader::StageSpecialization> pending_specs;
+    /// sotc: BbToggle::InstanceLists: a translation found that it reads other lanes of its wave (a
+    /// program from the cache tells it when its list permutation is translated).
+    bool reads_lanes{};
+    /// sotc: list permutations dropped because the tables changed before the worker ran.
+    u32 list_misses{};
     /// sotc: a worker read other tables than the draw that asked (the game reused them before
     /// the worker ran): this program's later permutations are translated in place.
     bool translate_in_place{};
@@ -106,6 +111,14 @@ public:
 
     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {});
 
+    /// sotc: BbToggle::InstanceLists. The pipeline that draws what `base` does taking the instance
+    /// index and base instance of each copy from a list (SwVertexRuntimeInfo::InstanceListFlag).
+    /// Asked right after GetGraphicsPipeline(params) returned `base`, with the same registers.
+    /// Null: it cannot have one, or it is not built yet (the draws use `base` meanwhile). One that
+    /// does not exist yet is only asked for with `create`, and always built by a pipeline worker.
+    const GraphicsPipeline* GetInstanceListPipeline(const GraphicsPipeline* base,
+                                                    DrawIndirectParams params, bool create);
+
     const ComputePipeline* GetComputePipeline();
 
     /// sotc: SOTC_COMPUTE_PREFETCH (Liverpool::PrefetchComputeShaders): a compute shader that a
@@ -152,6 +165,9 @@ private:
                                    Shader::Pools* worker_pools = nullptr,
                                    std::vector<u32>* spv_out = nullptr);
     const Shader::RuntimeInfo& BuildRuntimeInfo(Shader::HwStage stage, Shader::SwStage l_stage);
+    /// sotc: BbToggle::InstanceLists: the vertex permutations of two pipelines were compiled for
+    /// the same buffers and images.
+    bool SameVertexResources(const GraphicsPipeline& a, const GraphicsPipeline& b) const;
     /// sotc: waits for the worker translating the prefetched compute program `hash`, or takes
     /// its job back when no worker has started it (the caller then translates it itself).
     void WaitPrefetchedCompute(u64 hash);
@@ -179,6 +195,9 @@ private:
         /// sotc: a pipeline of the boot preload (SOTC_ASYNC_PRELOAD): built from the cached
         /// state, and already in the cache (not registered again).
         bool preloaded{};
+        /// sotc: BbToggle::InstanceLists: a list pipeline or its vertex permutation. No draw waits
+        /// for it, so it goes after every other job.
+        bool list{};
 
         /// sotc: SOTC_ASYNC_TRANSLATE (default on): a graphics shader stage seen for the first
         /// time (or a new permutation of one) is translated by a worker, queued after the compute
@@ -200,6 +219,7 @@ private:
             std::vector<u32> spv;
             bool stale{}; ///< the worker's specialization differs from spec (permutation)
             bool failed{}; ///< translation asserted (tables reused by the game meanwhile)
+            bool reads_lanes{}; ///< sotc: Program::reads_lanes, of a new permutation
         };
         std::unique_ptr<Translate> translate; ///< a translation job
     };
@@ -277,6 +297,8 @@ private:
     /// worker job may still be queued (it returns at once, the pipeline being claimed).
     std::vector<std::unique_ptr<ComputePipeline>> preload_refused;
     size_t async_translate_queued{}; ///< translation jobs right after them, oldest first
+    size_t async_list_queued{};      ///< sotc: AsyncPipelineJob::list jobs, at the tail
+    bool preload_list{}; ///< sotc: the pipeline LoadGraphicsPipeline is reading is a list one
     std::unordered_set<u64> pending_programs; ///< new programs being translated (CP only)
     std::unordered_set<u64> in_place_programs; ///< failed on a worker: translated here (CP only)
     /// sotc: SOTC_COMPUTE_PREFETCH: compute programs queued ahead (CP only), and the shader

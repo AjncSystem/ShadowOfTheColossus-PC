@@ -111,7 +111,7 @@ void Translator::EmitPrologue(IR::Block* first_block) {
                             ir.GetAttributeU32(IR::Attribute::BaseVertex));
         }
         const s8 base_instance_sgpr =
-            UdRegFromShOffset(runtime_info.sw.vs.instance_sgpr_offset, info.hw_stage);
+            UdRegFromShOffset(runtime_info.sw.vs.InstanceSgprOffset(), info.hw_stage);
         if (base_instance_sgpr != -1) {
             ir.SetScalarReg(IR::ScalarReg(base_instance_sgpr),
                             ir.GetAttributeU32(IR::Attribute::BaseInstance));

@@ -72,8 +72,22 @@ struct SwVertexRuntimeInfo {
     u32 step_rate_0;
     u32 step_rate_1;
     u16 vertex_sgpr_offset{};
-    u16 instance_sgpr_offset{};
+    u16 instance_sgpr_offset{}; ///< sotc: with InstanceListFlag, see below
     bool tess_emulated_primitive{};
+
+    /// sotc: BbToggle::InstanceLists. Set in instance_sgpr_offset (an offset is at most 0x15b) for
+    /// the permutation that reads its instance index and base instance from a vertex input that
+    /// advances once per instance (location 0, R32G32_UINT) instead of the built-ins: draws that
+    /// only differ in their start instance can then be one, each copy running as in its own draw.
+    static constexpr u16 InstanceListFlag = 0x8000;
+
+    bool HasInstanceList() const noexcept {
+        return (instance_sgpr_offset & InstanceListFlag) != 0;
+    }
+
+    u16 InstanceSgprOffset() const noexcept {
+        return static_cast<u16>(instance_sgpr_offset & ~InstanceListFlag);
+    }
 
     bool operator==(const SwVertexRuntimeInfo& other) const noexcept = default;
 };

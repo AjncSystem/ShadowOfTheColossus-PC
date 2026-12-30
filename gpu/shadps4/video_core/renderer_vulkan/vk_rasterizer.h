@@ -78,12 +78,23 @@ public:
                       VAddr count_address, u16 vertex_sgpr_offset, u16 instance_sgpr_offset,
                       const Pipeline* resolved = nullptr, bool use_resolved = false);
 
+    /// sotc: BbToggle::InstanceLists: indexed indirect draws that follow each other with the same
+    /// state, one argument structure at arg_address + each offset, with the pipeline of
+    /// LookupInstanceListPipeline. False, nothing recorded: they have to be drawn one by one.
+    bool DrawIndirectList(VAddr arg_address, std::span<const u32> offsets,
+                          const Pipeline* list_pipeline);
+
     void DispatchDirect(const Pipeline* resolved = nullptr, bool use_resolved = false);
     void DispatchIndirect(VAddr address, u32 offset, u32 size, const Pipeline* resolved = nullptr,
                           bool use_resolved = false);
 
     /// sotc: the pipeline lookups of the draws and dispatches alone (command processor thread).
     const Pipeline* LookupGraphicsPipeline(u16 vertex_sgpr_offset, u16 instance_sgpr_offset);
+    /// sotc: BbToggle::InstanceLists: the pipeline of DrawIndirectList for the draws of `base`, the
+    /// one LookupGraphicsPipeline just returned for these offsets. Null: none (yet); without
+    /// `create` none is asked for.
+    const Pipeline* LookupInstanceListPipeline(const Pipeline* base, u16 vertex_sgpr_offset,
+                                               u16 instance_sgpr_offset, bool create);
     /// sotc: the register-only test of FilterDraw: true when it will not record the draw. With
     /// the draw thread the command processor then skips the pipeline lookup (a pipeline for
     /// PrimitiveType::None would not even build).
@@ -256,6 +267,14 @@ private:
         VertexInputs<vk::VertexInputAttributeDescription2EXT> attributes;
     };
     ViMemo vi_memo;
+    void SetVertexInput(const VertexInputs<vk::VertexInputBindingDescription2EXT>& bindings,
+                        const VertexInputs<vk::VertexInputAttributeDescription2EXT>& attributes);
+    /// sotc: BbToggle::InstanceLists: the draws of DrawIndirectList (firstInstance is where their
+    /// copies start in instance_list) and the list itself.
+    bool ReadInstanceList(VAddr arg_address, std::span<const u32> offsets);
+    void BindInstanceList();
+    std::vector<VkDrawIndexedIndirectCommand> list_draws;
+    std::vector<GraphicsPipeline::InstanceListEntry> instance_list;
     std::vector<u16> dyn_chunks; ///< register chunks UpdateDynamicState reads (built on first use)
     void UpdateViewportScissorState() const;
     void UpdateDepthStencilState() const;
@@ -267,7 +286,7 @@ private:
 
     /// sotc: SOTC_SHADOW_REUSE: true when this draw's far sun shadow cascade is reused (moved
     /// by whole texels) instead of drawn this frame (vk_shadow_scroll.h).
-    bool ReuseShadowCascade();
+    bool ReuseShadowCascade(u32 draws = 1);
     std::unique_ptr<class ShadowScroll> shadow_scroll;
 
     void BindBuffers(const Shader::Info& stage, Shader::Backend::Bindings& binding,

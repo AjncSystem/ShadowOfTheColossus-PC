@@ -331,12 +331,20 @@ void EmitContext::DefineInputs() {
     switch (sw_stage) {
     case SwStage::Vertex: {
         vertex_index = DefineVariable(U32[1], spv::BuiltIn::VertexIndex, spv::StorageClass::Input);
-        instance_id = DefineVariable(U32[1], spv::BuiltIn::InstanceIndex, spv::StorageClass::Input);
+        if (runtime_info.sw.vs.HasInstanceList()) {
+            // sotc: only for pipelines without guest vertex attributes, so location 0 is free
+            // (PipelineCache::GetInstanceListPipeline).
+            instance_list = DefineInput(U32[2], 0);
+            Name(instance_list, "vs_instance_list");
+        } else {
+            instance_id =
+                DefineVariable(U32[1], spv::BuiltIn::InstanceIndex, spv::StorageClass::Input);
+        }
         if (info.loads.Get(IR::Attribute::BaseVertex)) {
             base_vertex =
                 DefineVariable(U32[1], spv::BuiltIn::BaseVertex, spv::StorageClass::Input);
         }
-        if (info.loads.Get(IR::Attribute::BaseInstance)) {
+        if (info.loads.Get(IR::Attribute::BaseInstance) && !Sirit::ValidId(instance_list)) {
             base_instance =
                 DefineVariable(U32[1], spv::BuiltIn::BaseInstance, spv::StorageClass::Input);
         }

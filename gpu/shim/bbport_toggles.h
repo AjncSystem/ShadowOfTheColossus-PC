@@ -69,7 +69,13 @@ enum : std::uint64_t {
     MultiCopyShader = 1ull << 43,
     RenderStateMemo = 1ull << 44,
     TextureSetMemo = 1ull << 45,
-    PipelinedIndirectDraws = 1ull << 46,
+    InstanceLists = 1ull << 46,   ///< sotc: set: every indirect draw is an operation and a draw
+                                  ///< call of its own; clear: the indexed indirect draws a command
+                                  ///< buffer lists one after the other, with nothing in between,
+                                  ///< are one operation (Liverpool::GatherIndirectRun) and those
+                                  ///< of the same mesh one instanced draw
+                                  ///< (Rasterizer::DrawIndirectList). Honoured live, read once per
+                                  ///< command buffer. SOTC_INSTANCE_LISTS=1/0 pins it.
     SceneAttachmentsOnly = 1ull << 47,
     SampleSceneProxies = 1ull << 48,
     OrderedGuestWrites = 1ull << 49,

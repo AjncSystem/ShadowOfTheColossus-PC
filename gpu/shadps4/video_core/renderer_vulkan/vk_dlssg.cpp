@@ -1217,7 +1217,12 @@ void NoteVignette(const float params[4]) {
 std::atomic<float> hdr_curve{1.0f};
 
 void NoteHdrCurve(float k) {
-    hdr_curve.store(k, std::memory_order_relaxed);
+    // The game really draws its own HDR when this shows up; the first few changes only.
+    static std::atomic<int> logged{0};
+    if (hdr_curve.exchange(k, std::memory_order_relaxed) != k &&
+        logged.fetch_add(1, std::memory_order_relaxed) < 6) {
+        std::fprintf(stderr, "SOTC HDR: the game's own HDR composite, curve %.3f\n", k);
+    }
 }
 
 float HdrCurve() {

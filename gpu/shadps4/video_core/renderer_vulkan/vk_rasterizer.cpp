@@ -3236,8 +3236,14 @@ constexpr u32 kTaaEnableDword = 42;
 // it along with the scene (dark nested screen borders), so it is applied after upscaling.
 constexpr u64 kTonemapHash = 0x291dbcd0;
 // sotc: the game's HDR composite (UI over scene, ^k, Rec.2020, PQ at 300 nits).
-constexpr u64 kHdrCompositeHash = 0xdfd767b6;
-constexpr u32 kHdrCurveDword = 20; // its exponent k
+// PS4 Pro mode has a composite of its own (it also resamples the scene), with the exponent after
+// the scene's size. Not read there, the curve stayed 1.0 for DLSS / FSR 4 frames where the game asks
+// for 2.0: midtones too bright, highlights too dim.
+struct HdrComposite {
+    u64 hash;
+    u32 curve_dword; // its exponent k
+};
+constexpr std::array<HdrComposite, 2> kHdrComposites{{{0xdfd767b6, 20}, {0xa1f41a97, 24}}};
 constexpr u32 kVignetteDword = 51;
 
 bool Rasterizer::TaaOff() {
@@ -4912,9 +4918,10 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                                         kGrassPatchPlanesDword, patch_dist);
                     flat = patch_flat.data();
                 }
-                if (stage.pgm_hash == kHdrCompositeHash &&
-                    stage.FlatBuf().size() > kHdrCurveDword) {
-                    Dlssg::NoteHdrCurve(std::bit_cast<float>(flat[kHdrCurveDword]));
+                for (const auto& [hash, curve_dword] : kHdrComposites) {
+                    if (stage.pgm_hash == hash && stage.FlatBuf().size() > curve_dword) {
+                        Dlssg::NoteHdrCurve(std::bit_cast<float>(flat[curve_dword]));
+                    }
                 }
                 const u64 offset = vk_buffer.Copy(flat, ubo_size, alignment);
                 buffer_infos.emplace_back(vk_buffer.Handle(), offset, ubo_size);

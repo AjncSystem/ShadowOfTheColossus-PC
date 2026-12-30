@@ -39,6 +39,7 @@ struct Frame {
     vk::Semaphore ready_semaphore;
     u64 ready_tick;
     bool is_hdr{false};
+    vk::Format format{}; ///< sotc: of image and image_view (PostProcessingPass::PipelineFor)
     u8 id{};
     /// sotc: this frame without the HUD (Rasterizer::TakeHudless) for frame generation, or null.
     Frame* hudless{};

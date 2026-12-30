@@ -15,7 +15,8 @@
 
 namespace Vulkan::HostPasses {
 
-void PostProcessingPass::Create(vk::Device device, const vk::Format surface_format) {
+void PostProcessingPass::Create(vk::Device device_, const vk::Format surface_format) {
+    device = device_;
     boost::container::static_vector<vk::DescriptorSetLayoutBinding, 3> bindings{
         {
             .binding = 0,
@@ -52,6 +53,41 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
         .size = sizeof(Settings),
     };
 
+    const vk::PipelineLayoutCreateInfo layout_info{
+        .setLayoutCount = 1U,
+        .pSetLayouts = &*desc_set_layout,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &push_constants,
+    };
+
+    pipeline_layout =
+        Check<"create pp pipeline layout">(device.createPipelineLayoutUnique(layout_info));
+
+    // Create sampler resource
+    const vk::SamplerCreateInfo sampler_ci{
+        .magFilter = vk::Filter::eLinear,
+        .minFilter = vk::Filter::eLinear,
+        .mipmapMode = vk::SamplerMipmapMode::eNearest,
+        .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+    };
+    sampler = Check<"create pp sampler">(device.createSamplerUnique(sampler_ci));
+
+    PipelineFor(surface_format);
+}
+
+// sotc: a pipeline is only valid for attachments of the format it was built with. This pass was built
+// once, for the SDR swapchain of the start, and kept drawing with it after the game turned its HDR on
+// (Swapchain::SetHDR: the frames become A2B10G10R10). NVIDIA takes the format from the attachment, so
+// nothing showed there; AMD puts the packing of the colour export in the pipeline, and wrote 8-bit
+// packed pixels into the 10-bit frames: cyan and magenta garbage (#403, #401). One pipeline per format.
+vk::Pipeline PostProcessingPass::PipelineFor(const vk::Format format) {
+    for (const auto& [built_for, pipeline] : pipelines) {
+        if (built_for == format) {
+            return *pipeline;
+        }
+    }
+
     const auto& vs_module = CompileSPV(FS_TRI_VERT, device);
     ASSERT(vs_module);
     SetObjectName(device, vs_module, "fs_tri.vert");
@@ -73,18 +109,8 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
         },
     };
 
-    const vk::PipelineLayoutCreateInfo layout_info{
-        .setLayoutCount = 1U,
-        .pSetLayouts = &*desc_set_layout,
-        .pushConstantRangeCount = 1,
-        .pPushConstantRanges = &push_constants,
-    };
-
-    pipeline_layout =
-        Check<"create pp pipeline layout">(device.createPipelineLayoutUnique(layout_info));
-
     const std::array pp_color_formats{
-        surface_format,
+        format,
     };
     const vk::PipelineRenderingCreateInfo pipeline_rendering_ci{
         .colorAttachmentCount = pp_color_formats.size(),
@@ -175,22 +201,14 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
         .layout = *pipeline_layout,
     };
 
-    pipeline = Check<"create post process pipeline">(device.createGraphicsPipelineUnique(
+    auto pipeline = Check<"create post process pipeline">(device.createGraphicsPipelineUnique(
         /*pipeline_cache*/ {}, pipeline_info));
 
     // Once pipeline is compiled, we don't need the shader module anymore
     device.destroyShaderModule(vs_module);
     device.destroyShaderModule(fs_module);
 
-    // Create sampler resource
-    const vk::SamplerCreateInfo sampler_ci{
-        .magFilter = vk::Filter::eLinear,
-        .minFilter = vk::Filter::eLinear,
-        .mipmapMode = vk::SamplerMipmapMode::eNearest,
-        .addressModeU = vk::SamplerAddressMode::eClampToEdge,
-        .addressModeV = vk::SamplerAddressMode::eClampToEdge,
-    };
-    sampler = Check<"create pp sampler">(device.createSamplerUnique(sampler_ci));
+    return *pipelines.emplace_back(format, std::move(pipeline)).second;
 }
 
 void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
@@ -273,7 +291,7 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         },
     };
 
-    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, PipelineFor(frame.format));
 
     const std::array viewports = {
         vk::Viewport{

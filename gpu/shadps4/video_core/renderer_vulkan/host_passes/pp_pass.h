@@ -4,6 +4,8 @@
 #pragma once
 
 #include <array>
+#include <utility>
+#include <vector>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
@@ -39,7 +41,11 @@ public:
                 vk::ImageView sky = {});
 
 private:
-    vk::UniquePipeline pipeline{};
+    /// sotc: the pipeline that draws into images of `format`, built the first time it is needed.
+    vk::Pipeline PipelineFor(vk::Format format);
+
+    vk::Device device{};
+    std::vector<std::pair<vk::Format, vk::UniquePipeline>> pipelines{};
     vk::UniquePipelineLayout pipeline_layout{};
     vk::UniqueDescriptorSetLayout desc_set_layout{};
     vk::UniqueSampler sampler{};

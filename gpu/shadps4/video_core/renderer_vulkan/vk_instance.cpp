@@ -589,9 +589,10 @@ bool Instance::CreateDevice() {
         device_fault = fault_features.deviceFault;
         device_fault_vendor_binary = fault_features.deviceFaultVendorBinary;
     }
-    // sotc: GPU markers per draw for the device-lost report (sotc_gpu_markers.h): AMD without
-    // VK_EXT_device_fault, or SOTC_GPU_MARKERS=1 on any AMD.
-    amd_buffer_marker = SotcGpuMarkers::Wanted(GetVendorID(), device_fault) &&
+    // sotc: GPU markers per draw for the device-lost report (sotc_gpu_markers.h): AMD GCN
+    // or AMD without VK_EXT_device_fault, or SOTC_GPU_MARKERS=1 on any card with the extension.
+    amd_buffer_marker = SotcGpuMarkers::Wanted(GetVendorID(), device_fault,
+                                               vk13_props.minSubgroupSize) &&
                         add_extension(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
 
     const auto family_properties = physical_device.getQueueFamilyProperties();

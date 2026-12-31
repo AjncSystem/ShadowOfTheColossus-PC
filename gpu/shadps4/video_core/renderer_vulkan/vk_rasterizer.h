@@ -95,6 +95,10 @@ public:
     void GpuTimesBefore(vk::CommandBuffer cmdbuf, u8 kind, const Pipeline* pipeline);
     void GpuTimesAfter(vk::CommandBuffer cmdbuf);
     void GpuMarkerBefore(vk::CommandBuffer cmdbuf, u8 kind, const Pipeline* pipeline);
+    /// sotc: SOTC_SKIP_SHADER (sotc_gpu_markers.h): true when this draw must not be recorded.
+    static bool SkipsShader(const Pipeline* pipeline);
+    u32 gpu_marker_count{}; ///< sotc: SOTC_GPU_MARKERS, indices or vertices of the next draw
+    u32 gpu_marker_instances{};
     u32 gpu_marker_seq{}; ///< sotc: SOTC_GPU_MARKERS, the command between GpuTimesBefore/After
     /// sotc: SOTC_IDLE_FLUSH: the draw thread ran out of work; submits what it recorded.
     void FlushIdle();

@@ -2823,8 +2823,12 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Pipeline* resolve
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
     DrawPhase::Sub(DrawPhase::SSchBind);
 
+    gpu_marker_count = regs.num_indices; // sotc: SOTC_GPU_MARKERS
+    gpu_marker_instances = regs.num_instances.NumInstances();
     GpuTimesBefore(cmdbuf, SotcGpuTimes::KDraw, pipeline); // sotc: SOTC_GPU_TIMES
-    if (is_indexed) {
+    if (SkipsShader(pipeline)) [[unlikely]] {
+        // sotc: SOTC_SKIP_SHADER
+    } else if (is_indexed) {
         cmdbuf.drawIndexed(regs.num_indices, regs.num_instances.NumInstances(), 0,
                            s32(vertex_offset), instance_offset);
     } else {
@@ -2985,8 +2989,12 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         scheduler.BeginRendering(state, state_token);
         const auto cmdbuf = scheduler.CommandBuffer();
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
+        gpu_marker_count = is_indexed ? args.indexed.indexCount : args.plain.vertexCount; // sotc
+        gpu_marker_instances = is_indexed ? args.indexed.instanceCount : args.plain.instanceCount;
         GpuTimesBefore(cmdbuf, SotcGpuTimes::KDrawIndirect, pipeline); // sotc: SOTC_GPU_TIMES
-        if (is_indexed) {
+        if (SkipsShader(pipeline)) [[unlikely]] {
+            // sotc: SOTC_SKIP_SHADER
+        } else if (is_indexed) {
             const auto& a = args.indexed;
             cmdbuf.drawIndexed(a.indexCount, a.instanceCount, a.firstIndex, a.vertexOffset,
                                a.firstInstance);
@@ -3125,7 +3133,9 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         prev.cmdbuf = cb;
     }
     GpuTimesBefore(cmdbuf, SotcGpuTimes::KDrawIndirect, pipeline); // sotc: SOTC_GPU_TIMES
-    if (is_indexed) {
+    if (SkipsShader(pipeline)) [[unlikely]] {
+        // sotc: SOTC_SKIP_SHADER
+    } else if (is_indexed) {
         ASSERT(sizeof(VkDrawIndexedIndirectCommand) == stride);
 
         if (count_address != 0) {
@@ -7623,6 +7633,28 @@ void Rasterizer::GpuTimesAfter(vk::CommandBuffer cmdbuf) {
     }
 }
 
+// sotc: SOTC_SKIP_SHADER (sotc_gpu_markers.h). The render state is set up as always, so clears of
+// the attachments and the state of the next draws do not change; only the draw itself is left out.
+bool Rasterizer::SkipsShader(const Pipeline* pipeline) {
+    static const auto& list = SotcGpuMarkers::SkipList();
+    if (list.empty()) [[likely]] {
+        return false;
+    }
+    const auto stages = pipeline->GetStages();
+    for (const auto stage : {Shader::SwStage::Fragment, Shader::SwStage::Vertex}) {
+        const auto* info = stages[u32(stage)];
+        if (info && std::ranges::find(list, u64(info->pgm_hash)) != list.end()) {
+            const u64 n = SotcGpuMarkers::skipped.fetch_add(1, std::memory_order_relaxed) + 1;
+            if ((n & (n - 1)) == 0) { // 1, 2, 4, 8...: proof in the log that it matches
+                std::fprintf(stderr, "SOTC skip shader: %llu draws left out\n",
+                             static_cast<unsigned long long>(n));
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 // sotc: SOTC_GPU_MARKERS (sotc_gpu_markers.h): the command's number, written when it reaches the
 // top of the pipe; what the number stands for goes into the CPU-side ring.
 void Rasterizer::GpuMarkerBefore(vk::CommandBuffer cmdbuf, u8 kind, const Pipeline* pipeline) {
@@ -7650,9 +7682,19 @@ void Rasterizer::GpuMarkerBefore(vk::CommandBuffer cmdbuf, u8 kind, const Pipeli
                   u32(SotcGpuTimes::KDrawIndirect) == u32(SotcGpuMarkers::KDrawIndirect) &&
                   u32(SotcGpuTimes::KDispatch) == u32(SotcGpuMarkers::KDispatch) &&
                   u32(SotcGpuTimes::KDispatchIndirect) == u32(SotcGpuMarkers::KDispatchIndirect));
+    if (SotcGpuMarkers::EnvChoice() == 2) [[unlikely]] {
+        static u32 last_print = 0;
+        const u32 flip = static_cast<u32>(SotcStats::flip_count.load(std::memory_order_relaxed));
+        if (flip - last_print >= 600) {
+            last_print = flip;
+            SotcGpuMarkers::Dump();
+        }
+    }
     gpu_marker_seq = SotcGpuMarkers::Claim(
         kind, hash_main, hash_vs, handle, scheduler.CurrentTick(),
-        static_cast<u32>(SotcStats::flip_count.load(std::memory_order_relaxed)));
+        static_cast<u32>(SotcStats::flip_count.load(std::memory_order_relaxed)), gpu_marker_count,
+        gpu_marker_instances);
+    gpu_marker_count = gpu_marker_instances = 0;
     cmdbuf.writeBufferMarkerAMD(vk::PipelineStageFlagBits::eTopOfPipe, buffer, 0, gpu_marker_seq);
 }
 

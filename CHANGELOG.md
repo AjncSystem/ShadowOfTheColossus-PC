@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.81.7 — 2027-01-01
+- 📦 **Aviso de arquivo do jogo incompleto**: antes de abrir o jogo, o lançador confere os pacotes `.psarc`. Se um estiver incompleto ou danificado no começo (ou faltar, na versão europeia), ele mostra o nome, pede para copiar de novo e pergunta se quer abrir mesmo assim. Antes, o jogo só fechava ao abrir, com código 3, sem dizer o motivo (#570). Ele não percebe um arquivo de tamanho certo com dados errados no meio.
+- 🏆 **Som do troféu**: a escolha feita no menu do jogo (F1) agora fica guardada. O lançador a apagava ao gravar as configurações, e o som voltava (#574).
+
+### English
+- 📦 **Warning about an incomplete game file**: before the game starts, the launcher checks its `.psarc` archives. If one is incomplete or damaged at its start (or missing, in the European version), it shows the name, asks you to copy it again and asks whether to start anyway. Before, the game just closed at launch with code 3 and no reason (#570). It does not notice a file of the right size with wrong data in the middle.
+- 🏆 **Trophy sound**: the choice made in the game's menu (F1) is now kept. The launcher erased it when it wrote the settings, and the sound came back (#574).
+
 ## 0.81.6 — 2026-12-29
 - 🛡️ **Queda em algumas trocas de cena**: o jogo percorria a lista de luzes enquanto outra parte dele tirava luzes da mesma lista. Agora uma espera a outra. Pegamos essa queda uma vez nos nossos testes. Com o momento forçado, a lista mudou durante a leitura 31 vezes em cerca de 4.700 tentativas; com a correção, nenhuma em cerca de 4.800. `SOTC_PROBE_LOCK=0` volta ao antigo.
 - 🛡️ **Queda depois dos créditos, na origem**: resultados antigos da placa de vídeo podiam ser copiados por cima de memória que o jogo já usava para outra coisa; a 0.81.3 só protegia parte dela. Agora o port confere se o jogo gravou algo ali depois e, se gravou, descarta o resultado antigo. Com a correção, o final completo passou 2 vezes em 2 sem queda e sem dado apagado; sem ela, uma rodada apagou cerca de 8 mil bytes. **Ainda não é prova**: o caso exato não se repetiu nas rodadas com a correção. `SOTC_STACK_DROP_GPU=0` volta ao antigo.

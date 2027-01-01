@@ -575,6 +575,25 @@ def game_supported(folder):
     return bool(info) and info[0] in GAMES and eboot_supported(Path(folder) / 'eboot.bin')
 
 
+def archives_text(folder):
+    """What is wrong with the game's .psarc archives, one line each, or '' (#570)."""
+    from sotc_archives import archive_problems
+    info = game_info(folder)
+    size = lambda n: f'{n:,}'.replace(',', '.') if LANG == 'pt' else f'{n:,}'
+    lines = []
+    for path, kind, have, expected in archive_problems(folder, info[0] if info else ''):
+        lines.append(f'{path.name}: ' + (
+            _('não está na pasta', 'not in the folder') if kind == 'missing' else
+            _('incompleto, tem {} de {} bytes', 'incomplete, {} of {} bytes').format(size(have), size(expected))
+            if kind == 'short' else _('danificado ou ilegível', 'damaged or unreadable')))
+    return '\n'.join(lines)
+
+
+def archive_log_lines(text):
+    """archives_text for the session log, so a report shows it."""
+    return ''.join(f'Game archive problem: {line}\n' for line in text.splitlines())
+
+
 def game_serial(folder):
     """The title ID of the game folder, for its saves and DLC; CUSA08809 (EU) when unknown."""
     info = game_info(folder) if folder else None
@@ -1519,6 +1538,7 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         self.vars = {}
         self.process = self.job = None
         self.stopping = False
+        self.archive_note = ''  # what archives_text said when the game was started
         self.output = queue.Queue()
         self.ui_calls = queue.Queue()
         self.gpu_text = _('• Verificando a placa de vídeo…', '• Checking the graphics card…')
@@ -2754,6 +2774,9 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
         info = game_info(self.var('game_dir').get())
         if not info:
             game = _('✗ Não há eboot.bin na pasta do jogo (Jogo e saves)', '✗ No eboot.bin in the game folder (Game & saves)')
+        elif archives_text(self.var('game_dir').get()):
+            game = _('⚠ Arquivo do jogo com problema:\n{}', '⚠ Problem in a game file:\n{}').format(
+                archives_text(self.var('game_dir').get()))
         elif game_supported(self.var('game_dir').get()):
             game = _('✓ {} versão {}: todos os modos disponíveis', '✓ {} version {}: every mode available').format(*info)
         else:
@@ -3982,6 +4005,12 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
                 'Shadow of the Colossus', _('O Windows só tem {:.1f} GB livres para programas (RAM + arquivo de paginação). O jogo reserva cerca de 6 GB ao abrir e precisa de mais alguns GB depois; com menos, ele fecha logo no início (erro 1455 no log).\n\nPara resolver: Iniciar → "Ajustar a aparência e o desempenho do Windows" → Avançado → Memória virtual → Alterar… → marque "Gerenciar automaticamente o tamanho do arquivo de paginação" (ou defina pelo menos 16 GB) e reinicie o PC. Fechar navegadores e outros programas grandes também ajuda.\n\nAbrir o jogo mesmo assim?',
                                             'Windows has only {:.1f} GB free for programs (RAM + page file). The game reserves about 6 GB when it starts and needs a few GB more after that; with less it closes right at the start (error 1455 in the log).\n\nTo fix it: Start → "Adjust the appearance and performance of Windows" → Advanced → Virtual memory → Change… → tick "Automatically manage paging file size for all drives" (or set at least 16 GB) and restart the PC. Closing browsers and other big programs also helps.\n\nStart the game anyway?').format(free)):
             return
+        broken = archives_text(self.app['game_dir'])
+        if broken and not self.messagebox.askyesno('Shadow of the Colossus', _(
+                'O jogo provavelmente vai fechar ao abrir, porque há arquivos dele com problema:\n\n{}\n\nCopie esses arquivos de novo do seu dump e confira o espaço livre no disco.\n\nAbrir o jogo mesmo assim?',
+                'The game will probably close when it starts, because some of its files have a problem:\n\n{}\n\nCopy these files again from your dump and check the free space on the drive.\n\nStart the game anyway?').format(broken)):
+            return
+        self.archive_note = broken
         self.set_log('')
         try:
             write_key_bindings(self.app.get('keys'))
@@ -4013,6 +4042,8 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             log = open_session_log(log_dir)
         except OSError:
             log = None
+        if log and self.archive_note:
+            log.write(archive_log_lines(self.archive_note))
         for raw in iter(process.stdout.readline, b''):
             text = raw.decode('utf-8', errors='replace')
             self.output.put(text)
@@ -4339,6 +4370,7 @@ def play_without_window(settings):
     env = game_environment(settings)
     env['SOTC_EVENT_LOG'] = start_event_log(log_dir, settings, env)
     with open_session_log(log_dir) as log:
+        log.write(archive_log_lines(archives_text(settings['game_dir'])))
         process = subprocess.Popen(run_command(), cwd=PORT_DIR, env=env,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, creationflags=NO_WINDOW)

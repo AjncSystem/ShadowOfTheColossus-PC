@@ -2838,9 +2838,15 @@ class Launcher(sotc_search.SearchMixin, sotc_pad.PadMixin):
             return
         self.root.destroy()
 
+    # Settings only the game's menu (F1) has. The launcher writes the whole file, so it takes them
+    # from there first; before, it dropped the trophy sound's choice at the next start (#574).
+    MENU_KEYS = ('trophy_sound',)
+
     def collect(self):
         for key, var in self.vars.items():
             self.app[key] = var.get()
+        saved = load_json(settings_file(), {})
+        self.app.update({key: saved[key] for key in self.MENU_KEYS if key in saved})
         text = json.dumps(self.app, indent=2, ensure_ascii=False)
         global _SETTINGS_FILE
         try:

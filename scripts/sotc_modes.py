@@ -132,6 +132,30 @@ CVAR_MODES = {
 #   xor eax,eax; mov [r14+0x74],eax; mov ecx,[rbp-0x60]; jmp 0x41a1e0; nop
 POOL_FIX = (0x41a321, bytes.fromhex('eb34666666662e0f1f840000000000'),
             bytes.fromhex('31c0' '41894674' '8b4da0' 'e9b1feffff' '90'))
+# The projected decals (stains, moss, cracks) are culled with the rest of the scene. The game culls its scene
+# on the GPU in the frame's first job (0x4c6670), but its decals in a dispatch recorded after the shadow maps
+# (0x4c53d0), and its render thread waits for that dispatch's label (0x51e1cf) to know which ones to draw. The
+# port writes a label when its draw thread gets there: after every shadow draw of the frame. What the game
+# builds after the decals cannot be sent until then, so the draw thread runs out of work once per frame. The
+# decals' cull only needs what the main view's cull has just used (camera, section list, occluder depth map),
+# so it is recorded right behind it, in the first job. Same shader, same inputs, same decals drawn. RX 6800 XT, i7-12700KF, 30 Dec:
+# 43.8 -> 59.8 FPS at the temple's door after the 1st colossus, 68.2 -> 73.1 inside the Shrine.
+# SOTC_DECAL_CULL=0 keeps the game's order. Source of the added code: scripts/sotc_decals.S.
+DECAL_CULL = [
+    # the added code, over a function nothing calls: the main view's label, then the decals' cull
+    (0x005a8dd0, bytes.fromhex('554889e54157415641554154534883ec2848894db84989ff4863c24989f4458b5c8768418b84879800000048'),
+     bytes.fromhex('50e8ea97eeff498b8424e00000004987842498000000488904244c89e7e80ec4f1ff584989842498000000c3')),
+    # the decals' label is cleared with the other two before the job starts (xmm1 is 0 there):
+    # vmovsd [rax+0x40], xmm1; vmovsd [rax+0x68], xmm1; vmovsd [rax+0x78], xmm1; nop
+    (0x004ca99b, bytes.fromhex('48c740400000000048c7406800000000'),
+     bytes.fromhex('c5fb114840c5fb114868c5fb11487890')),
+    # the end of the job: call 0x4925c0 (the main view's label) -> call the added code
+    (0x004c7264, bytes.fromhex('e857b3fcff'),
+     bytes.fromhex('e8671b0e00')),
+    # the later job is not launched: je -> jmp
+    (0x004c549c, bytes.fromhex('0f8490000000'),
+     bytes.fromhex('e99100000090')),
+]
 # Above this many rendered pixels the larger render target pool pushes the game's free system
 # memory figure under texturePoolReserveSystemMemMiBs (220), and the texture streamer drops every
 # texture to mip 3 every second or so (fine textures flicker). Reserve 0 there; it needs POOL_FIX.
@@ -400,6 +424,12 @@ def main():
     writes, cvars = [], []
     if supported and image_bytes(elf, ph, POOL_FIX[0] - BASE, len(POOL_FIX[1])) == POOL_FIX[1]:
         writes.append((POOL_FIX[0] - BASE, POOL_FIX[2]))
+    if supported and os.environ.get('SOTC_DECAL_CULL', '1') != '0':
+        if all(image_bytes(elf, ph, address - BASE, len(original)) == original for address, original, _ in DECAL_CULL):
+            writes += [(address - BASE, data) for address, _, data in DECAL_CULL]
+            print('Decals: culled with the scene')
+        else:
+            print('Decals: unexpected bytes, the game\'s own order kept')
     for mode in filter(None, (m.strip().lower() for m in args.modes.split(','))):
         if mode not in MODES and mode not in CVAR_MODES:
             raise SystemExit(f'unknown mode {mode!r} (known: {", ".join([*MODES, *CVAR_MODES])})')

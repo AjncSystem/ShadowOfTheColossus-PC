@@ -611,7 +611,14 @@ private:
         bool hash_valid{}; ///< sotc: DrawReplay: `hash` was computed by this bind
         FastBindKey key{};
         boost::container::small_vector<u32, 8> lod_marks{}; ///< SotcLod banks the bind marked
+        /// sotc: the buffers the bind reads (ResetBindings): a draw that reuses the bind reads
+        /// them too, and a barrier written since then forgot the reads recorded for the bind.
+        boost::container::static_vector<BoundBuffer, Shader::NUM_BUFFERS> bound{};
+        u64 access_epoch{}; ///< Runtime::AccessEpoch when `bound` was last recorded
     };
+    bool fast_bind_committed{}; ///< this draw made the bind in fast_bind
+    bool fast_bind_reused{};    ///< this draw reuses it (stays set when only the push is redone)
+    u64 fast_bind_reads{};      ///< reused binds whose reads had to be recorded again
     boost::container::small_vector<u32, 8> lod_marks; ///< banks marked by the bind in progress
     FastBindState fast_bind{};
     bool verify_pending{};

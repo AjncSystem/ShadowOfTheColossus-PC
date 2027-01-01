@@ -3844,6 +3844,8 @@ void Rasterizer::CommitFastBind(const Pipeline* pipeline, u64 hash, bool uses_dm
     fast_bind.tick = scheduler.CurrentTick();
     fast_bind.uses_dma = uses_dma;
     fast_bind.lod_marks.assign(lod_marks.begin(), lod_marks.end());
+    fast_bind.bound.assign(bound_buffers.begin(), bound_buffers.end());
+    fast_bind_committed = true;
     fast_bind.valid = true;
     static const bool verify_env = std::getenv("SOTC_FAST_BIND_VERIFY") != nullptr;
     if (verify_env) {
@@ -3855,6 +3857,8 @@ void Rasterizer::CommitFastBind(const Pipeline* pipeline, u64 hash, bool uses_dm
 bool Rasterizer::BindResources(const Pipeline* pipeline) {
     const SotcStats::SplitTimer bind_split{SotcStats::SplitBind};
     fast_bind_hit = false;
+    fast_bind_committed = false;
+    fast_bind_reused = false;
     if (pipeline->IsCompute() && // sotc: the three tests return false at once for a graphics pipeline
         (IsComputeImageCopy(pipeline) || IsComputeMetaClear(pipeline) ||
          IsComputeImageClear(pipeline))) {
@@ -3988,6 +3992,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             static const bool verify = std::getenv("SOTC_FAST_BIND_VERIFY") != nullptr;
             if (!verify) {
                 fast_bind_hit = true;
+                fast_bind_reused = true;
                 if (replay_key) {
                     if (SotcStats::kFpsLog) { // see fast_bind_eligible above
                         auto& c = SotcStats::fast_bind_hits;
@@ -4598,6 +4603,28 @@ void Rasterizer::ResetBindings(bool is_compute) {
         runtime.AccessBuffer(buffer, offset, size, dst_stage,
                              vk::AccessFlagBits2::eShaderRead | write_flag);
     }
+    // sotc: a draw that reuses the previous bind lists no buffers of its own. When a barrier was
+    // written since that bind's reads were recorded (an index or argument upload of this very
+    // draw does it), the tracker forgot them, and a later compute write or upload to one of
+    // those buffers went ahead without waiting for this draw. Record them again in that case.
+    // SOTC_FAST_BIND_READS=0: as before.
+    if (!is_compute && (fast_bind_committed || fast_bind_reused)) {
+        static const bool keep_reads = [] {
+            const char* v = std::getenv("SOTC_FAST_BIND_READS");
+            return !v || v[0] != '0';
+        }();
+        if (fast_bind_reused && keep_reads && fast_bind.access_epoch != runtime.AccessEpoch()) {
+            ++fast_bind_reads;
+            for (const auto& bound : fast_bind.bound) {
+                runtime.AccessBuffer(bound.buffer, bound.offset, bound.size,
+                                     vk::PipelineStageFlagBits2::eAllGraphics,
+                                     vk::AccessFlagBits2::eShaderRead);
+            }
+        }
+        fast_bind.access_epoch = runtime.AccessEpoch();
+    }
+    fast_bind_committed = false;
+    fast_bind_reused = false;
     for (const auto& read : fixed_function_reads) {
         runtime.AccessBuffer(read.buffer, read.offset, read.size,
                              vk::PipelineStageFlagBits2::eVertexInput,

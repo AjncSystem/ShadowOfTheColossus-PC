@@ -81,6 +81,11 @@ public:
 
     void FlushBarriers();
 
+    /// sotc: moves on whenever the recorded accesses are forgotten (a barrier was written).
+    [[nodiscard]] u64 AccessEpoch() const noexcept {
+        return access_epoch;
+    }
+
     /// sotc: image barriers waiting for FlushBarriers (SOTC_DEPTHFAST_VERIFY compares it).
     [[nodiscard]] size_t PendingImageBarriers() const {
         return static_cast<size_t>(image_barriers.size());

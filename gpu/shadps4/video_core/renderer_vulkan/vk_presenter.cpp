@@ -986,6 +986,7 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     };
     auto view = Check<"create frame image view">(device.createImageView(view_info));
     frame->image_view = view;
+    frame->format = format;
     frame->width = width;
     frame->height = height;
 

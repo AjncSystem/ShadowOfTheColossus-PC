@@ -30,6 +30,7 @@
 #include "stb_image.h"
 #include <unordered_map>
 #include "imgui_impl_vulkan.h"
+#include "video_core/host_shaders/overlay_hdr_frag.h"
 #include "video_core/renderer_vulkan/vk_framegen.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -2781,7 +2782,69 @@ void Toast() {
     ImGui::End();
 }
 
+vk::Format s_format{};   // the backend's pipeline is built for this swapchain format
+u32 s_image_count = 0;
+
+// sotc: the ImGui Vulkan backend for the swapchain's `format`: its pipeline and, on the HDR10
+// swapchain, overlay_hdr.frag.
+bool InitBackend(vk::Format format) {
+    const Vulkan::Instance& instance = *s_instance;
+    const u32 image_count = s_image_count;
+    static VkFormat color_format; // the backend keeps the pointer
+    color_format = static_cast<VkFormat>(format);
+    s_format = format;
+    ImGui_ImplVulkan_InitInfo info{};
+    info.ApiVersion = instance.ApiVersion();
+    info.Instance = instance.GetInstance();
+    info.PhysicalDevice = instance.GetPhysicalDevice();
+    info.Device = instance.GetDevice();
+    info.QueueFamily = instance.GetGraphicsQueueFamilyIndex();
+    info.Queue = instance.GetGraphicsQueue();
+    // sotc: one sampled-image descriptor per texture: the font, the save list's pictures and the
+    // trophy icons (up to 128, each in a menu and a toast size). With 16 the pool ran out while
+    // scrolling the Trophies tab and the overlay drew with invalid descriptors (garbage, 2 Dec).
+    info.DescriptorPoolSize = 512;
+    // sotc: the backend's Vulkan errors in the log (they were ignored).
+    info.CheckVkResultFn = [](VkResult result) {
+        if (result != VK_SUCCESS) {
+            std::fprintf(stderr, "Overlay: ImGui Vulkan error %d\n", int(result));
+        }
+    };
+    info.MinImageCount = std::max(image_count, 2u);
+    info.ImageCount = std::max(image_count, 2u);
+    info.UseDynamicRendering = true;
+    info.PipelineInfoMain.PipelineRenderingCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
+        .colorAttachmentCount = 1,
+        .pColorAttachmentFormats = &color_format,
+    };
+    if (format == vk::Format::eA2B10G10R10UnormPack32) {
+        info.CustomShaderFragCreateInfo = VkShaderModuleCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = sizeof(OVERLAY_HDR_FRAG),
+            .pCode = OVERLAY_HDR_FRAG,
+        };
+    }
+    return ImGui_ImplVulkan_Init(&info);
+}
+
 } // namespace
+
+void OnSurfaceFormatChange(vk::Format format) {
+    std::scoped_lock lock{imgui_mutex};
+    if (!initialized || format == s_format) {
+        return;
+    }
+    // The backend destroys its textures; ImGui asks for them again on the next frame.
+    ImGui_ImplVulkan_Shutdown();
+    if (!InitBackend(format)) {
+        std::fprintf(stderr, "Overlay: ImGui Vulkan backend init failed after a format change\n");
+        initialized = false;
+        return;
+    }
+    std::fprintf(stderr, "Overlay: menu rebuilt for the %s swapchain\n",
+                 format == vk::Format::eA2B10G10R10UnormPack32 ? "HDR10" : "SDR");
+}
 
 void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) {
     s_instance = &instance;
@@ -2821,33 +2884,8 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
         },
         const_cast<vk::Instance*>(&vk_instance));
 
-    const VkFormat color_format = static_cast<VkFormat>(format);
-    ImGui_ImplVulkan_InitInfo info{};
-    info.ApiVersion = instance.ApiVersion();
-    info.Instance = vk_instance;
-    info.PhysicalDevice = instance.GetPhysicalDevice();
-    info.Device = instance.GetDevice();
-    info.QueueFamily = instance.GetGraphicsQueueFamilyIndex();
-    info.Queue = instance.GetGraphicsQueue();
-    // sotc: one sampled-image descriptor per texture: the font, the save list's pictures and the
-    // trophy icons (up to 128, each in a menu and a toast size). With 16 the pool ran out while
-    // scrolling the Trophies tab and the overlay drew with invalid descriptors (garbage, 2 Dec).
-    info.DescriptorPoolSize = 512;
-    // sotc: the backend's Vulkan errors in the log (they were ignored).
-    info.CheckVkResultFn = [](VkResult result) {
-        if (result != VK_SUCCESS) {
-            std::fprintf(stderr, "Overlay: ImGui Vulkan error %d\n", int(result));
-        }
-    };
-    info.MinImageCount = std::max(image_count, 2u);
-    info.ImageCount = std::max(image_count, 2u);
-    info.UseDynamicRendering = true;
-    info.PipelineInfoMain.PipelineRenderingCreateInfo = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
-        .colorAttachmentCount = 1,
-        .pColorAttachmentFormats = &color_format,
-    };
-    if (!ImGui_ImplVulkan_Init(&info)) {
+    s_image_count = image_count;
+    if (!InitBackend(format)) {
         std::printf("Overlay: ImGui Vulkan backend init failed\n");
         ImGui::DestroyContext();
         return;

@@ -1959,7 +1959,7 @@ static void TraceShadowShaders(const Regs& regs, const Pipe* pipeline) {
 // draws per frame, 3041 of them in slice 3 and 2049 in slice 2, SOTC_PASS_TRACE). Far shadows
 // then lag one frame behind the camera; the two slices cost half as much.
 template <typename Regs>
-static bool SkipStaggeredShadow(const Regs& regs) {
+static bool SkipStaggeredShadow(const Regs& regs, u32 num_draws = 1) {
     static const bool on = [] {
         const char* v = std::getenv("SOTC_SHADOW_STAGGER");
         return v && v[0] == '1';
@@ -1992,7 +1992,7 @@ static bool SkipStaggeredShadow(const Regs& regs) {
         return false;
     }
     const u64 addr = regs.depth_buffer.DepthWriteAddress();
-    ++counts[addr];
+    counts[addr] += num_draws;
     if (addr != sun_map) {
         return false;
     }
@@ -2036,7 +2036,7 @@ struct ShadowReuseState {
 };
 } // namespace
 
-bool Rasterizer::ReuseShadowCascade() {
+bool Rasterizer::ReuseShadowCascade(u32 draws) {
     // sotc: SOTC_SHADOW_REUSE=auto (the launcher's default): on with NVIDIA, as in 0.58/0.59, off
     // on AMD and Intel (#178). Unset: off.
     static const int env_mode = [this] {
@@ -2104,7 +2104,7 @@ bool Rasterizer::ReuseShadowCascade() {
     if (!square_depth) {
         return false;
     }
-    ++s.counts[addr];
+    s.counts[addr] += draws;
     if (addr != s.sun_map || (slice != 2 && slice != 3)) {
         return false;
     }
@@ -2874,6 +2874,172 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Pipeline* resolve
                                          : ~0u);
 }
 
+// sotc: SotC writes the arguments of most indirect draws with WRITE_DATA right before them
+// (thousands per frame). With the arguments CPU-side, DrawIndirect reads them and draws directly:
+// no upload of the argument range, no barrier against the next WRITE_DATA. The pipeline is the
+// same; the base vertex/instance reach the shader through the draw call in both cases.
+// SOTC_INDIRECT_DIRECT=0 keeps the indirect draws.
+static bool DirectArgsEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("SOTC_INDIRECT_DIRECT");
+        return !v || v[0] != '0';
+    }();
+    return enabled;
+}
+
+// sotc: BbToggle::InstanceLists. The arguments of a run of draws, read from guest memory as
+// DrawIndirect does for one: consecutive draws of the same indices become one with all their
+// instances, and instance_list gets what each instance would read from the built-ins in its own
+// draw. False: some arguments are only on the GPU, or there is nothing to draw.
+bool Rasterizer::ReadInstanceList(VAddr arg_address, std::span<const u32> offsets) {
+    constexpr u32 ArgsSize = sizeof(VkDrawIndexedIndirectCommand);
+    constexpr size_t MaxInstances = 1u << 16;
+    list_draws.clear();
+    instance_list.clear();
+
+    const auto [lowest, highest] = std::ranges::minmax(offsets);
+    const VAddr first = arg_address + lowest;
+    const u64 size = u64{highest} - lowest + ArgsSize;
+    if (buffer_cache.IsRegionGpuModified(first, size)) {
+        for (const u32 offset : offsets) {
+            if (buffer_cache.IsRegionGpuModified(arg_address + offset, ArgsSize)) {
+                return false;
+            }
+        }
+    }
+    // The game keeps them in one table: one lookup for all of them when it is one mapping.
+    VAddr run_start{};
+    u64 run_size{};
+    const u8* const run = memory->GetBackingRun(first, &run_start, &run_size);
+    const bool one_run = run && first - run_start + size <= run_size;
+    const u8* const table = one_run ? run + (first - run_start) : nullptr;
+    if (one_run) {
+        for (const u32 offset : offsets) {
+            __builtin_prefetch(table + (offset - lowest));
+        }
+    }
+    for (const u32 offset : offsets) {
+        VkDrawIndexedIndirectCommand args;
+        if (one_run) {
+            std::memcpy(&args, table + (offset - lowest), ArgsSize);
+        } else if (!memory->TryReadBacking(arg_address + offset, &args, ArgsSize)) {
+            return false;
+        }
+        if (args.indexCount == 0 || args.instanceCount == 0) {
+            continue;
+        }
+        if (args.instanceCount > MaxInstances - instance_list.size()) {
+            return false;
+        }
+        if (!list_draws.empty() && list_draws.back().indexCount == args.indexCount &&
+            list_draws.back().firstIndex == args.firstIndex &&
+            list_draws.back().vertexOffset == args.vertexOffset) {
+            list_draws.back().instanceCount += args.instanceCount;
+        } else {
+            list_draws.push_back({
+                .indexCount = args.indexCount,
+                .instanceCount = args.instanceCount,
+                .firstIndex = args.firstIndex,
+                .vertexOffset = args.vertexOffset,
+                .firstInstance = static_cast<u32>(instance_list.size()),
+            });
+        }
+        for (u32 i = 0; i < args.instanceCount; ++i) {
+            instance_list.push_back({
+                .instance_index = args.firstInstance + i,
+                .base_instance = args.firstInstance,
+            });
+        }
+    }
+    return !list_draws.empty();
+}
+
+// sotc: BbToggle::InstanceLists: DrawIndirect with its arguments read here, for all the draws of
+// the run at once: the state is bound once, as nothing in the command stream changed it in between.
+bool Rasterizer::DrawIndirectList(VAddr arg_address, std::span<const u32> offsets,
+                                  const Pipeline* list_pipeline) {
+    RENDERER_TRACE;
+    if (!DirectArgsEnabled() || !ReadInstanceList(arg_address, offsets)) {
+        if (SotcStats::kFpsLog) {
+            SotcStats::lists_split.fetch_add(offsets.size(), std::memory_order_relaxed);
+        }
+        return false;
+    }
+    const u32 num_draws = static_cast<u32>(offsets.size());
+    scheduler.PopPendingOperations();
+    if (!df_rel_built) {
+        DepthFastEnsureRelevance(); // sotc: DepthFastPath, once
+    }
+    const auto& regs = liverpool->DrawRegs();
+    TracePass(regs);
+    if (!FilterDraw()) {
+        return true;
+    }
+    if (SkipStaggeredShadow(regs, num_draws) || ReuseShadowCascade(num_draws)) {
+        return true;
+    }
+    if (SotcStats::kCmdStats) { // sotc: the shared SOTC_CMD_STATS switch (sotc_stats.h)
+        SotcStats::cmd_kinds[2].fetch_add(num_draws, std::memory_order_relaxed);
+    }
+    const auto* pipeline = static_cast<const GraphicsPipeline*>(list_pipeline);
+    TraceShadowShaders(regs, pipeline);
+
+    PrepareRenderState(pipeline);
+    if (Dlssg::CapturingInputs()) {
+        Dlssg::NoteDraw(regs, pipeline->GetGraphicsKey().mrt_mask, db_desc.first, cb_descs[4].first,
+                        texture_cache, runtime, scheduler);
+    } else if (Dlssg::CameraLogOnly()) {
+        Dlssg::NoteCamera(regs, pipeline->GetGraphicsKey().mrt_mask);
+    }
+    if (!BindResources(pipeline)) {
+        SotcStats::Drop(1, regs.color_buffers[0].Address(), 1);
+        return true;
+    }
+    RenderState state_storage;
+    u64 state_token = 0;
+    const RenderState& state = BeginRenderingFast(pipeline, state_storage, state_token);
+    ui_shadow_broken |= ui_shadow_hit; // sotc: indirect draws are not redrawn (BeginUiShadow)
+    RefreshImageLayouts();
+
+    BindInstanceList();
+    BindIndexBuffer();
+
+    if (needs_barrier) {
+        runtime.FlushBarriers();
+    }
+    if (fast_bind_hit &&
+        fast_bind.clobbers != SotcStats::push_clobbers.load(std::memory_order_relaxed)) {
+        fast_bind_hit = false; // sotc: a helper pass overwrote the pushed descriptors
+    }
+    if (!fast_bind_hit) {
+        pipeline->BindResources(set_writes, push_data);
+    }
+    CommitDynamicState(pipeline, true);
+    scheduler.BeginRendering(state, state_token);
+
+    const auto cmdbuf = scheduler.CommandBuffer();
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
+    GpuTimesBefore(cmdbuf, SotcGpuTimes::KDrawIndirect, pipeline); // sotc: SOTC_GPU_TIMES
+    for (const auto& draw : list_draws) {
+        cmdbuf.drawIndexed(draw.indexCount, draw.instanceCount, draw.firstIndex, draw.vertexOffset,
+                           draw.firstInstance);
+    }
+    GpuTimesAfter(cmdbuf);
+    DebugState.IncDrawCall();
+    if (SotcStats::kFpsLog) {
+        SotcStats::lists_runs.fetch_add(1, std::memory_order_relaxed);
+        SotcStats::lists_draws.fetch_add(num_draws, std::memory_order_relaxed);
+        SotcStats::lists_calls.fetch_add(list_draws.size(), std::memory_order_relaxed);
+    }
+
+    ResetBindings(false);
+    FlushPeriodic();
+    ShadowProbeNote(regs, pipeline, set_writes, buffer_infos, image_infos, push_data, state,
+                    instance_list.data(),
+                    instance_list.size() * sizeof(GraphicsPipeline::InstanceListEntry));
+    return true;
+}
+
 void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 stride,
                               u32 max_count, VAddr count_address, u16 vertex_sgpr_offset,
                               u16 instance_sgpr_offset, const Pipeline* resolved,
@@ -2950,21 +3116,12 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         BindIndexBuffer();
     }
 
-    // sotc: SotC writes the arguments of most indirect draws with WRITE_DATA right before them
-    // (thousands per frame). With the arguments CPU-side, read them here and draw directly: no
-    // upload of the argument range, no barrier against the next WRITE_DATA. The pipeline is the
-    // same; the base vertex/instance reach the shader through the draw call in both cases.
-    // SOTC_INDIRECT_DIRECT=0 keeps the indirect draws.
-    static const bool direct_args = [] {
-        const char* v = std::getenv("SOTC_INDIRECT_DIRECT");
-        return !v || v[0] != '0';
-    }();
     // Read through the backing view: the page may be read-protected for other GPU-written bytes.
     union {
         VkDrawIndexedIndirectCommand indexed;
         VkDrawIndirectCommand plain;
     } args;
-    if (direct_args && count_address == 0 && max_count == 1 &&
+    if (DirectArgsEnabled() && count_address == 0 && max_count == 1 &&
         stride == (is_indexed ? sizeof(VkDrawIndexedIndirectCommand)
                               : sizeof(VkDrawIndirectCommand)) &&
         !buffer_cache.IsRegionGpuModified(arg_address + offset, stride) &&
@@ -4128,6 +4285,65 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     return true;
 }
 
+void Rasterizer::SetVertexInput(
+    const VertexInputs<vk::VertexInputBindingDescription2EXT>& bindings,
+    const VertexInputs<vk::VertexInputAttributeDescription2EXT>& attributes) {
+    // sotc: BbToggle::DrawFixedCostOpt: the same vertex input as the last one set in this
+    // command buffer (and no pass bound its own pipeline since: DynamicState::Invalidate)
+    // is not recorded again.
+    auto& dyn = scheduler.GetDynamicState();
+    bool same = !BbToggle::Disabled(BbToggle::DrawFixedCostOpt) && vi_memo.valid &&
+                vi_memo.invalidations == dyn.invalidations &&
+                vi_memo.bindings.size() == bindings.size() &&
+                vi_memo.attributes.size() == attributes.size();
+    for (size_t i = 0; same && i < bindings.size(); ++i) {
+        const auto& a = vi_memo.bindings[i];
+        const auto& b = bindings[i];
+        same = a.binding == b.binding && a.stride == b.stride && a.inputRate == b.inputRate &&
+               a.divisor == b.divisor;
+    }
+    for (size_t i = 0; same && i < attributes.size(); ++i) {
+        const auto& a = vi_memo.attributes[i];
+        const auto& b = attributes[i];
+        same = a.location == b.location && a.binding == b.binding && a.format == b.format &&
+               a.offset == b.offset;
+    }
+    if (!same) {
+        // Update current vertex inputs.
+        const auto cmdbuf = scheduler.CommandBuffer();
+        cmdbuf.setVertexInputEXT(bindings, attributes);
+        vi_memo.valid = true;
+        vi_memo.invalidations = dyn.invalidations;
+        vi_memo.bindings = bindings;
+        vi_memo.attributes = attributes;
+    }
+}
+
+// sotc: BbToggle::InstanceLists. instance_list goes to the stream buffer and is bound as the one
+// vertex input of the draws of DrawIndirectList.
+void Rasterizer::BindInstanceList() {
+    using Entry = GraphicsPipeline::InstanceListEntry;
+    const vk::Buffer buffer = buffer_cache.GetStreamBuffer().Handle();
+    const vk::DeviceSize offset = buffer_cache.GetStreamBuffer().Copy(
+        instance_list.data(), instance_list.size() * sizeof(Entry), sizeof(Entry));
+    VertexInputs<vk::VertexInputBindingDescription2EXT> bindings;
+    bindings.push_back({
+        .binding = 0,
+        .stride = sizeof(Entry),
+        .inputRate = vk::VertexInputRate::eInstance,
+        .divisor = 1,
+    });
+    VertexInputs<vk::VertexInputAttributeDescription2EXT> attributes;
+    attributes.push_back({
+        .location = 0,
+        .binding = 0,
+        .format = vk::Format::eR32G32Uint,
+        .offset = 0,
+    });
+    SetVertexInput(bindings, attributes);
+    scheduler.CommandBuffer().bindVertexBuffers(0, 1, &buffer, &offset);
+}
+
 void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     const auto& regs = liverpool->DrawRegs();
     VertexInputs<vk::VertexInputAttributeDescription2EXT> attributes;
@@ -4139,35 +4355,7 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
 
     DrawPhase::Sub(DrawPhase::SViInput); // GetVertexInputs
     if (instance.IsVertexInputDynamicState()) {
-        // sotc: BbToggle::DrawFixedCostOpt: the same vertex input as the last one set in this
-        // command buffer (and no pass bound its own pipeline since: DynamicState::Invalidate)
-        // is not recorded again.
-        auto& dyn = scheduler.GetDynamicState();
-        bool same = !BbToggle::Disabled(BbToggle::DrawFixedCostOpt) && vi_memo.valid &&
-                    vi_memo.invalidations == dyn.invalidations &&
-                    vi_memo.bindings.size() == bindings.size() &&
-                    vi_memo.attributes.size() == attributes.size();
-        for (size_t i = 0; same && i < bindings.size(); ++i) {
-            const auto& a = vi_memo.bindings[i];
-            const auto& b = bindings[i];
-            same = a.binding == b.binding && a.stride == b.stride && a.inputRate == b.inputRate &&
-                   a.divisor == b.divisor;
-        }
-        for (size_t i = 0; same && i < attributes.size(); ++i) {
-            const auto& a = vi_memo.attributes[i];
-            const auto& b = attributes[i];
-            same = a.location == b.location && a.binding == b.binding && a.format == b.format &&
-                   a.offset == b.offset;
-        }
-        if (!same) {
-            // Update current vertex inputs.
-            const auto cmdbuf = scheduler.CommandBuffer();
-            cmdbuf.setVertexInputEXT(bindings, attributes);
-            vi_memo.valid = true;
-            vi_memo.invalidations = dyn.invalidations;
-            vi_memo.bindings = bindings;
-            vi_memo.attributes = attributes;
-        }
+        SetVertexInput(bindings, attributes);
     }
 
     DrawPhase::Sub(DrawPhase::SViInput);
@@ -7499,6 +7687,17 @@ const Pipeline* Rasterizer::LookupGraphicsPipeline(u16 vertex_sgpr_offset,
         .instance_sgpr_offset = instance_sgpr_offset,
     };
     return pipeline_cache.GetGraphicsPipeline(params);
+}
+
+const Pipeline* Rasterizer::LookupInstanceListPipeline(const Pipeline* base,
+                                                       u16 vertex_sgpr_offset,
+                                                       u16 instance_sgpr_offset, bool create) {
+    return pipeline_cache.GetInstanceListPipeline(static_cast<const GraphicsPipeline*>(base),
+                                                  {
+                                                      .vertex_sgpr_offset = vertex_sgpr_offset,
+                                                      .instance_sgpr_offset = instance_sgpr_offset,
+                                                  },
+                                                  create);
 }
 
 const Pipeline* Rasterizer::LookupComputePipeline() {

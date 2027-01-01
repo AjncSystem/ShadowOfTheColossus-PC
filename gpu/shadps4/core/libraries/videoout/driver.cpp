@@ -1281,6 +1281,21 @@ void VideoOutDriver::Flip(const Request& req) {
                              static_cast<unsigned long long>(eligible),
                              100.0 * double(hits) / double(std::max<u64>(eligible, 1)));
             }
+            if (const uint64_t list_runs = SotcStats::lists_runs.exchange(0)) {
+                // sotc: BbToggle::InstanceLists
+                ReportPrintf(report,
+                             "SOTC LISTS: %llu draws in %llu operations and %llu draw calls; one "
+                             "by one: %llu draws with GPU arguments, %llu runs with the pipeline "
+                             "not built yet, %llu runs of a pipeline without list\n",
+                             static_cast<unsigned long long>(SotcStats::lists_draws.exchange(0)),
+                             static_cast<unsigned long long>(list_runs),
+                             static_cast<unsigned long long>(SotcStats::lists_calls.exchange(0)),
+                             static_cast<unsigned long long>(SotcStats::lists_split.exchange(0)),
+                             static_cast<unsigned long long>(
+                                 SotcStats::lists_not_built.exchange(0)),
+                             static_cast<unsigned long long>(
+                                 SotcStats::lists_ineligible.exchange(0)));
+            }
             if (const uint64_t sweeps = SotcStats::dma_sweeps.exchange(0)) {
                 const uint64_t ranges = SotcStats::dma_sweep_ranges.exchange(0);
                 const uint64_t uploading = SotcStats::dma_sweep_uploading.exchange(0);

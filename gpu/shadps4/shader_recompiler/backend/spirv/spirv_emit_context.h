@@ -254,6 +254,9 @@ public:
     Id push_data_block{};
     Id base_vertex{};
     Id base_instance{};
+    /// sotc: SwVertexRuntimeInfo::InstanceListFlag: uvec2 {instance index, base instance}, read in
+    /// place of the two built-ins.
+    Id instance_list{};
     Id frag_coord{};
     Id front_facing{};
     Id frag_depth{};

@@ -56,6 +56,15 @@ inline const bool kFastBind = [] {
 }();
 inline std::atomic<uint64_t> fast_bind_eligible{0};
 inline std::atomic<uint64_t> fast_bind_hits{0};
+/// sotc: BbToggle::InstanceLists, for the SOTC_FPS report: draws of the game drawn from a list, the
+/// operations they were and the draw calls they took; draws of a run drawn one by one because their
+/// arguments are on the GPU; runs without a list pipeline (not built yet, or it cannot have one).
+inline std::atomic<uint64_t> lists_draws{0};
+inline std::atomic<uint64_t> lists_runs{0};
+inline std::atomic<uint64_t> lists_calls{0};
+inline std::atomic<uint64_t> lists_split{0};
+inline std::atomic<uint64_t> lists_not_built{0};
+inline std::atomic<uint64_t> lists_ineligible{0};
 /// sotc: bumped whenever guest memory changes outside the GPU's own draws: a write by the command
 /// processor (constant RAM dumps, WRITE_DATA, DMA: MemoryManager::NoteHostWrite) or a CPU write
 /// the page tracking sees (MemoryTracker). A reused bind (SOTC_FAST_BIND) needs it unchanged: the

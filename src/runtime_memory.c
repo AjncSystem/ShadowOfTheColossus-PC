@@ -1591,11 +1591,13 @@ __thread sigjmp_buf *runtime_fault_recover;
 /* sotc: environment pins for single toggle bits (Lukto02's fast paths), applied to the compiled mask at start
  * and to every BB_TOGGLE_FILE mask, so a bench that A/B toggles one of these bits in the file must leave its
  * variable unset. SOTC_CP_FAST=1/0: bit 20 (CpFastPaths) clear/set;
- * SOTC_DRAWREPLAY=1/0: bit 41 (DrawReplay) clear/set. */
+ * SOTC_DRAWREPLAY=1/0: bit 41 (DrawReplay) clear/set;
+ * SOTC_INSTANCE_LISTS=1/0: bit 46 (InstanceLists) clear/set. */
 static uint64_t toggle_env_pins(uint64_t mask) {
     static const struct { const char *name; unsigned bit; } pins[]={
         {"SOTC_CP_FAST",20},
         {"SOTC_DRAWREPLAY",41},
+        {"SOTC_INSTANCE_LISTS",46},
     };
     for (size_t i=0;i<sizeof pins/sizeof pins[0];++i) {
         const char *v=getenv(pins[i].name);

@@ -207,10 +207,16 @@ Id EmitGetAttributeU32(EmitContext& ctx, IR::Attribute attr, u32 comp) {
     case IR::Attribute::VertexId:
         return ctx.OpLoad(ctx.U32[1], ctx.vertex_index);
     case IR::Attribute::InstanceId:
+        if (Sirit::ValidId(ctx.instance_list)) {
+            return ctx.OpCompositeExtract(ctx.U32[1], ctx.OpLoad(ctx.U32[2], ctx.instance_list), 0);
+        }
         return ctx.OpLoad(ctx.U32[1], ctx.instance_id);
     case IR::Attribute::BaseVertex:
         return ctx.OpLoad(ctx.U32[1], ctx.base_vertex);
     case IR::Attribute::BaseInstance:
+        if (Sirit::ValidId(ctx.instance_list)) {
+            return ctx.OpCompositeExtract(ctx.U32[1], ctx.OpLoad(ctx.U32[2], ctx.instance_list), 1);
+        }
         return ctx.OpLoad(ctx.U32[1], ctx.base_instance);
     case IR::Attribute::WorkgroupIndex:
         return ctx.workgroup_index_id;

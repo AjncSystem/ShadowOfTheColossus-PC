@@ -416,6 +416,7 @@ Liverpool::BackOp& Liverpool::BackAlloc() {
     }
     BackOp& op = back_ring[head & back_ring_mask];
     op.pipeline = nullptr;
+    op.list_pipeline = nullptr;
     op.num_stages = 0;
     // The registers as of this point of the command stream: the chunks changed since the last op.
     // sotc: BbToggle::DrawFixedCostOpt. Per chunk: its index, a 64-bit mask of the dwords that
@@ -715,6 +716,16 @@ void Liverpool::ExecuteBackOp(BackOp& op) {
         rasterizer->Draw(op.is_indexed, op.index_offset, op.pipeline, true);
         break;
     case BackOp::Kind::DrawIndirect:
+        if (op.list_pipeline) { // sotc: BbToggle::InstanceLists
+            if (!rasterizer->DrawIndirectList(op.address, op.list_offsets, op.list_pipeline)) {
+                for (const u32 offset : op.list_offsets) {
+                    rasterizer->DrawIndirect(true, op.address, offset, op.stride, 1, 0,
+                                             op.vertex_sgpr_offset, op.instance_sgpr_offset,
+                                             op.pipeline, true);
+                }
+            }
+            break;
+        }
         rasterizer->DrawIndirect(op.is_indexed, op.address, op.offset, op.stride, op.max_count,
                                  op.count_address, op.vertex_sgpr_offset, op.instance_sgpr_offset,
                                  op.pipeline, true);
@@ -951,6 +962,40 @@ void Liverpool::SubmitDrawIndirect(bool is_indexed, VAddr address, u32 offset, u
         Vulkan::DrawPhase::AddCp(2, pt3 - pt2);
     }
     BackPublish(back_strict && PipelineWrites(pipeline));
+}
+
+void Liverpool::SubmitIndirectRun(u16 vertex_sgpr_offset, u16 instance_sgpr_offset) {
+    constexpr u32 Stride = sizeof(DrawIndexedIndirectArgs);
+    WaitBackWrites();
+    const auto* pipeline = rasterizer->IsDrawFilteredOut()
+                               ? nullptr
+                               : rasterizer->LookupGraphicsPipeline(vertex_sgpr_offset,
+                                                                    instance_sgpr_offset);
+    // A single draw takes the list pipeline too once there is one (no switch between the two), but
+    // is no reason to build it.
+    const auto* list_pipeline =
+        pipeline ? rasterizer->LookupInstanceListPipeline(pipeline, vertex_sgpr_offset,
+                                                          instance_sgpr_offset,
+                                                          indirect_run.size() > 1)
+                 : nullptr;
+    if (!list_pipeline) {
+        for (const u32 offset : indirect_run) {
+            SubmitDrawIndirect(true, indirect_args_addr, offset, Stride, 1, 0, vertex_sgpr_offset,
+                               instance_sgpr_offset);
+        }
+        return;
+    }
+    BackOp& op = BackAlloc();
+    op.kind = BackOp::Kind::DrawIndirect;
+    op.is_indexed = true;
+    op.address = indirect_args_addr;
+    op.stride = Stride;
+    op.vertex_sgpr_offset = vertex_sgpr_offset;
+    op.instance_sgpr_offset = instance_sgpr_offset;
+    op.list_pipeline = list_pipeline;
+    op.list_offsets.assign(indirect_run.begin(), indirect_run.end());
+    CaptureBackOp(op, pipeline);
+    BackPublish(false); // a pipeline that writes memory has no list
 }
 
 void Liverpool::SubmitDispatch(bool indirect, VAddr address, u32 offset, u32 size) {
@@ -1431,6 +1476,35 @@ static inline bool IsInertNop(const PM4Header* header, bool markers_matter) {
     }
 }
 
+std::span<const u32> Liverpool::GatherIndirectRun(std::span<const u32> dcb) {
+    // Bounded, so that the draw thread gets work while a long run is read.
+    constexpr size_t MaxRun = 2048;
+    const auto* first = reinterpret_cast<const PM4CmdDrawIndexIndirect*>(dcb.data());
+    indirect_run.clear();
+    indirect_run.push_back(first->data_offset);
+    std::span<const u32> rest = NextPacket(dcb, first->header.NumWords() + 1);
+    std::span<const u32> next = rest;
+    const auto header = [&next] { return reinterpret_cast<const PM4Header*>(next.data()); };
+    while (indirect_run.size() < MaxRun) {
+        // With the draw thread, the debug markers do nothing either.
+        while (!next.empty() && IsInertNop(header(), false)) {
+            next = NextPacket(next, header()->type3.NumWords() + 1);
+        }
+        if (next.size() < sizeof(PM4CmdDrawIndexIndirect) / sizeof(u32)) {
+            break;
+        }
+        const auto* draw = reinterpret_cast<const PM4CmdDrawIndexIndirect*>(next.data());
+        if (draw->header.raw != first->header.raw || draw->dw2 != first->dw2 ||
+            draw->dw3 != first->dw3 || draw->draw_initiator != first->draw_initiator) {
+            break;
+        }
+        indirect_run.push_back(draw->data_offset);
+        next = NextPacket(next, draw->header.NumWords() + 1);
+        rest = next;
+    }
+    return rest;
+}
+
 Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<const u32> ccb,
                                            bool nested) {
     FIBER_ENTER(dcb_task_name);
@@ -1460,6 +1534,11 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
     const bool nop_fast = !BbToggle::Disabled(BbToggle::CpFastPaths) && !SotcOps::kOn;
     // Markers only matter with the guest markers on and no draw thread (the Nop case below).
     const bool markers_matter = guest_markers_enabled && !back_threaded;
+    // sotc: BbToggle::InstanceLists, read once per command buffer too. The diagnostics that count
+    // or compare single draws keep them apart.
+    const bool instance_lists = back_threaded && !BbToggle::Disabled(BbToggle::InstanceLists) &&
+                                !SotcOps::kOn && !Vulkan::DrawPhase::kOn &&
+                                !Vulkan::DrawPhase::kReplay;
     while (!dcb.empty()) {
         if (nop_fast) {
             while (!dcb.empty() && IsInertNop(reinterpret_cast<const PM4Header*>(dcb.data()), markers_matter)) {
@@ -1791,6 +1870,18 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     break;
                 }
                 const auto cmd_address = reinterpret_cast<const void*>(header);
+                if (instance_lists && draw_index_indirect->start_inst_loc != 0 &&
+                    !DebugState.DumpingCurrentReg()) {
+                    // sotc: together with the draws listed right after it.
+                    const auto rest = GatherIndirectRun(dcb);
+                    rasterizer->ScopeMarker(
+                        "gfx:{}:DrawIndexIndirectRun", fmt::make_format_args(cmd_address), [&] {
+                            SubmitIndirectRun(draw_index_indirect->base_vtx_loc,
+                                              draw_index_indirect->start_inst_loc);
+                        });
+                    dcb = rest;
+                    continue;
+                }
                 rasterizer->ScopeMarker(
                     "gfx:{}:DrawIndexIndirect", fmt::make_format_args(cmd_address), [&] {
                         SubmitDrawIndirect(true, indirect_args_addr, offset, stride, 1, 0,

@@ -965,9 +965,17 @@ void PipelineCache::QueueAsyncPipeline(u64 hash,
         job->fetch_shader = *fetch_shader;
     }
     job->modules = modules;
+    job->list =
+        preloaded ? preload_list
+                  : runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs.HasInstanceList();
     {
         std::scoped_lock lock{async_mutex};
-        async_queue.push_back(std::move(job));
+        if (job->list) {
+            async_queue.push_back(std::move(job));
+            ++async_list_queued;
+        } else {
+            async_queue.insert(async_queue.end() - async_list_queued, std::move(job));
+        }
     }
     async_cv.notify_one();
 }
@@ -993,7 +1001,9 @@ void PipelineCache::AsyncPipelineWorker(std::stop_token token) {
             }
             job = std::move(async_queue.front());
             async_queue.pop_front();
-            if (job->compute) {
+            if (job->list) {
+                --async_list_queued;
+            } else if (job->compute) {
                 --async_compute_queued;
             } else if (job->translate) {
                 --async_translate_queued;
@@ -1101,10 +1111,17 @@ void PipelineCache::QueueAsyncTranslate(HwStage hw_stage, SwStage sw_stage,
     if (spec) {
         t.spec = *spec;
     }
+    job->list = sw_stage == SwStage::Vertex && rt.sw.vs.HasInstanceList();
     {
         std::scoped_lock lock{async_mutex};
-        async_queue.insert(async_queue.begin() + async_compute_queued + async_translate_queued++,
-                           std::move(job));
+        if (job->list) {
+            async_queue.push_back(std::move(job));
+            ++async_list_queued;
+        } else {
+            async_queue.insert(async_queue.begin() + async_compute_queued +
+                                   async_translate_queued++,
+                               std::move(job));
+        }
     }
     async_cv.notify_one();
 }
@@ -1139,6 +1156,11 @@ void PipelineCache::RunAsyncTranslate(AsyncPipelineJob::Translate& t) {
                                                              start_time)
             .count(),
         std::memory_order_relaxed);
+}
+
+// sotc: Program::reads_lanes.
+static bool ReadsLanes(const Shader::Info& info) {
+    return info.uses_lane_id || info.uses_group_ballot || info.uses_group_shuffle;
 }
 
 // sotc: the pipeline layout and the descriptor writes of every permutation come from the
@@ -1186,6 +1208,7 @@ void PipelineCache::TranslateOnWorker(AsyncPipelineJob::Translate& t,
         t.module = CompileModule(t.new_program->info, runtime_info, params.code, 0, binding,
                                  &worker_pools, &t.spv);
         t.spec.emplace(t.new_program->info, runtime_info, profile, t.start);
+        t.new_program->reads_lanes = ReadsLanes(t.new_program->info);
     } else {
         auto new_info = Shader::Info(t.hw_stage, t.sw_stage, params);
         t.module = CompileModule(new_info, runtime_info, params.code, t.perm_idx, binding,
@@ -1196,6 +1219,7 @@ void PipelineCache::TranslateOnWorker(AsyncPipelineJob::Translate& t,
                                                       t.start};
         t.stale = !(worker_spec == *t.spec);
         SameResourceShape(t.program->info, new_info, params.hash, t.perm_idx);
+        t.reads_lanes = ReadsLanes(new_info);
     }
 }
 
@@ -1228,9 +1252,14 @@ void PipelineCache::InstallTranslation(AsyncPipelineJob::Translate& t) {
         pending != program.pending_specs.end()) {
         program.pending_specs.erase(pending);
     }
+    program.reads_lanes |= t.reads_lanes;
     if (t.stale || t.failed) {
         SotcStats::async_translate_stale.fetch_add(1, std::memory_order_relaxed);
-        program.translate_in_place = true;
+        if (t.sw_stage == SwStage::Vertex && t.runtime_info.sw.vs.HasInstanceList()) {
+            ++program.list_misses; // sotc: asked for again by a later draw, never in place
+        } else {
+            program.translate_in_place = true;
+        }
         instance.GetDevice().destroyShaderModule(t.module);
         return;
     }
@@ -1253,15 +1282,17 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         CollectAsyncPipelines();
     }
     // sotc: full-screen passes (tiny draws, see below) are never skipped, so their shaders are
-    // translated here.
+    // translated here. Not for a list pipeline: its base draws meanwhile.
+    const bool tiny_draw =
+        liverpool->regs.num_indices <= 6 &&
+        (params.instance_sgpr_offset & Shader::SwVertexRuntimeInfo::InstanceListFlag) == 0;
     // sotc: without dynamic vertex input the key needs the vertex shader's sharps, which is why
     // translation on the workers waited for the extension. It never depended on it: the key's
     // vertex formats are read (RefreshGraphicsStages, the vertex_buffer_formats loop) only once
     // no stage is pending, on this thread, from the draw's own user data; the translation job
     // and the SPIR-V are the same with and without the extension. SOTC_ASYNC_NO_VIDS=0 keeps
     // translation on this thread there, as before.
-    async_translate_ok = !async_workers.empty() && AsyncTranslateEnabled() &&
-                         liverpool->regs.num_indices > 6 &&
+    async_translate_ok = !async_workers.empty() && AsyncTranslateEnabled() && !tiny_draw &&
                          (instance.IsVertexInputDynamicState() || AsyncNoVidsEnabled()) &&
                          !EmulatorSettings.IsShaderCollect();
     translation_pending = false;
@@ -1339,7 +1370,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     // full-screen pass is not skipped: it builds the pipeline here, and the worker's copy is
     // dropped when collected.
     const bool queued = !is_new && !it->second;
-    if (queued && liverpool->regs.num_indices > 6) {
+    if (queued && !tiny_draw) {
         last_graphics_pipeline = nullptr; // sotc: key memo off until one is installed
         return nullptr;
     }
@@ -1349,7 +1380,6 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         // Full-screen passes (post-processing, composition) are tiny draws: skipping one leaves
         // a black or stale frame, so they still build here. Geometry draws are skipped while
         // their pipeline is built (a brief pop-in instead of a freeze on first sight).
-        const bool tiny_draw = liverpool->regs.num_indices <= 6;
         const bool eligible = AsyncPipelineEligible();
         if (!async_workers.empty() && !tiny_draw && eligible && !queued) {
             QueueAsyncPipeline(pipeline_hash);
@@ -1399,6 +1429,118 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     last_graphics_pipeline = it->second.get();
     last_graphics_params = params;
     return it->second.get();
+}
+
+/// sotc: draws of this pipeline that follow each other with the same state can be one instanced
+/// draw: a plain vertex program without guest vertex attributes (the list is its vertex input),
+/// and no memory written that the next of them could read. The LOD feedback does not count: every
+/// draw only accumulates in it.
+static bool CanHaveInstanceList(const GraphicsPipeline& pipeline) {
+    if (!pipeline.GetFetchShader().attributes.empty()) {
+        return false;
+    }
+    const auto prim_type = pipeline.GetGraphicsKey().prim_type;
+    if (prim_type == AmdGpu::PrimitiveType::RectList ||
+        prim_type == AmdGpu::PrimitiveType::QuadList) {
+        return false; // drawn with emulated tessellation
+    }
+    for (const Shader::Info* info : pipeline.GetStages()) {
+        if (!info) {
+            continue;
+        }
+        if ((info->sw_stage != SwStage::Vertex && info->sw_stage != SwStage::Fragment) ||
+            info->uses_dma || info->has_storage_images) {
+            return false;
+        }
+        for (const auto& buffer : info->buffers) {
+            if (buffer.is_written && buffer.buffer_type != Shader::BufferType::LodFeedback) {
+                return false;
+            }
+        }
+        for (const auto& image : info->images) {
+            if (image.is_written) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool PipelineCache::SameVertexResources(const GraphicsPipeline& a,
+                                        const GraphicsPipeline& b) const {
+    constexpr u32 Vertex = static_cast<u32>(SwStage::Vertex);
+    const auto it = program_cache.find(a.GetStage(SwStage::Vertex).pgm_hash);
+    if (it == program_cache.end()) {
+        return false;
+    }
+    const Shader::StageSpecialization* specs[2]{};
+    const auto& permuts = it->second->modules;
+    for (size_t i = 0; i < permuts.size(); ++i) {
+        const u64 hash = HashCombine(it->first, i);
+        if (hash == a.GetGraphicsKey().stage_hashes[Vertex]) {
+            specs[0] = &permuts[i].spec;
+        }
+        if (hash == b.GetGraphicsKey().stage_hashes[Vertex]) {
+            specs[1] = &permuts[i].spec;
+        }
+    }
+    return specs[0] && specs[1] && specs[0]->bitset == specs[1]->bitset &&
+           specs[0]->buffers == specs[1]->buffers && specs[0]->images == specs[1]->images;
+}
+
+const GraphicsPipeline* PipelineCache::GetInstanceListPipeline(const GraphicsPipeline* base,
+                                                               DrawIndirectParams params,
+                                                               bool create) {
+    auto& link = base->instance_list;
+    if (link.pipeline) {
+        return link.pipeline;
+    }
+    if (link.eligible < 0) {
+        // Only where a worker can build it: here it would stall the frame on top of the base. And
+        // only with VK_EXT_vertex_input_dynamic_state: the list would otherwise be the first vertex
+        // layout baked into a pipeline of this game, whose shaders fetch their vertices themselves.
+        link.eligible = instance.IsVertexInputDynamicState() && !async_workers.empty() &&
+                        AsyncTranslateEnabled() && AsyncPipelineEligible() &&
+                        CanHaveInstanceList(*base);
+    }
+    if (!link.eligible) {
+        if (SotcStats::kFpsLog) {
+            SotcStats::lists_ineligible.fetch_add(1, std::memory_order_relaxed);
+        }
+        return nullptr;
+    }
+    if (!create) {
+        return nullptr;
+    }
+    // A vertex program that reads other lanes would mix the objects of a joined draw: in its own
+    // draw a wave has only one. (Pixel waves already mix draws on the PS4.)
+    const auto program = program_cache.find(base->GetStage(SwStage::Vertex).pgm_hash);
+    if (program == program_cache.end() || program->second->reads_lanes ||
+        program->second->list_misses > 3) {
+        link.eligible = 0;
+        return nullptr;
+    }
+    params.instance_sgpr_offset |= Shader::SwVertexRuntimeInfo::InstanceListFlag;
+    link.pipeline = GetGraphicsPipeline(params);
+    if (link.pipeline && !SameVertexResources(*base, *link.pipeline)) {
+        // A permutation is picked for a draw by the resources the draw has bound. This one fits the
+        // draw at hand, but was compiled for others than the base, which stands for every draw that
+        // gets the base from now on.
+        link.pipeline = nullptr;
+        link.eligible = 0;
+        return nullptr;
+    }
+    if (!link.pipeline) {
+        const auto it = graphics_pipelines.find(graphics_key);
+        if (!translation_pending && it != graphics_pipelines.end() && it->second &&
+            !it->second->Handle()) {
+            link.eligible = 0; // refused by the driver: not asked for again
+        }
+        if (SotcStats::kFpsLog) {
+            SotcStats::lists_not_built.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    return link.pipeline;
 }
 
 void PipelineCache::PrefetchCompute(const AmdGpu::ComputeProgram& cs) {
@@ -1947,6 +2089,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         auto start = binding;
         auto runtime_info = rt;
         const auto module = CompileModule(program->info, runtime_info, params.code, 0, binding);
+        program->reads_lanes = ReadsLanes(program->info);
         auto spec = Shader::StageSpecialization(program->info, runtime_info, profile, start);
         const auto perm_hash = HashCombine(params.hash, 0);
 
@@ -1971,7 +2114,8 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     vk::ShaderModule module{};
 
     const auto it = std::ranges::find(program->modules, spec, &Program::Module::spec);
-    if (it == program->modules.end() && async_ok && !program->translate_in_place) {
+    const bool list = sw_stage == SwStage::Vertex && rt.sw.vs.HasInstanceList();
+    if (it == program->modules.end() && async_ok && (!program->translate_in_place || list)) {
         if (std::ranges::find(program->pending_specs, spec) == program->pending_specs.end()) {
             QueueAsyncTranslate(hw_stage, sw_stage, params, rt, binding, program.get(), &spec,
                                 perm_idx);
@@ -1985,6 +2129,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         auto runtime_info = rt;
         module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
         SameResourceShape(info, new_info, params.hash, perm_idx);
+        program->reads_lanes |= ReadsLanes(new_info);
 
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
         program->AddPermut(module, std::move(spec));
@@ -2003,6 +2148,11 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
 std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule module,
                                                              std::span<const u32> spv_code) {
     last_graphics_pipeline = nullptr; // sotc: pipelines may be erased below
+    for (const auto& [_, pipeline] : graphics_pipelines) {
+        if (pipeline) {
+            pipeline->instance_list = {};
+        }
+    }
     std::optional<vk::ShaderModule> new_module{};
     for (const auto& [_, program] : program_cache) {
         for (auto& m : program->modules) {

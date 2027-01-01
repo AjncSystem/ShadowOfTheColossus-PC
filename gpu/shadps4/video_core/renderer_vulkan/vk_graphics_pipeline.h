@@ -124,6 +124,21 @@ public:
         VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
         VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1);
 
+    /// sotc: BbToggle::InstanceLists: one entry of the list a pipeline with
+    /// SwVertexRuntimeInfo::InstanceListFlag reads per instance.
+    struct InstanceListEntry {
+        u32 instance_index;
+        u32 base_instance;
+    };
+
+    /// sotc: PipelineCache::GetInstanceListPipeline, command processor only: the pipeline that is
+    /// this one with an instance list, once it is built. eligible: -1 not looked at yet.
+    struct InstanceListLink {
+        s8 eligible{-1};
+        const GraphicsPipeline* pipeline{};
+    };
+    mutable InstanceListLink instance_list{};
+
 private:
     void BuildDescSetLayout(bool preloading);
 

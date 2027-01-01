@@ -46,6 +46,7 @@ int main() {
     Args::slots[a].seq = 10;
     memory[a * Args::SlotWords] = 300;
     memory[a * Args::SlotWords + 1] = 1;
+    memory[a * Args::SlotWords + 2] = 0; // first index: the whole copy arrived
     const uint32_t b = Args::Claim(d);
     Args::slots[b].seq = 11; // the GPU never got to this copy
     for (uint32_t i = 0; i < Args::SlotCount - 2; ++i) {

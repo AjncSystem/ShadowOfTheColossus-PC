@@ -2879,6 +2879,87 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Pipeline* resolve
                                          : ~0u);
 }
 
+// sotc: SOTC_INDIRECT_ARGS (sotc_indirect_args.h).
+u32 Rasterizer::CaptureIndirectArgs(const VideoCore::Buffer* buffer, u64 base, VAddr address,
+                                    u32 stride, u32 max_count, bool is_indexed,
+                                    const VideoCore::Buffer* count_buffer, u64 count_offset,
+                                    VAddr count_address, const Pipeline* pipeline, bool barrier) {
+    namespace Args = SotcIndirectArgs;
+    if (!indirect_args_host) {
+        indirect_args_host = std::make_unique<VideoCore::Buffer>(
+            instance, 0, u64{Args::SlotCount} * Args::SlotBytes, VideoCore::MemoryType::HostCached,
+            "SotC indirect arguments");
+        if (!indirect_args_host->mapped_data.empty() && indirect_args_host->is_coherent) {
+            Args::mapped = reinterpret_cast<volatile u32*>(indirect_args_host->mapped_data.data());
+        }
+        std::fprintf(stderr, "SOTC indirect args: %s\n",
+                     Args::mapped ? "on (DIAGNOSTIC)" : "NOT applied: no coherent host memory");
+    }
+    if (!Args::mapped) {
+        return ~0u;
+    }
+    const u32 flip = static_cast<u32>(SotcStats::flip_count.load(std::memory_order_relaxed));
+    static u32 last_summary = flip;
+    if (flip - last_summary >= (Args::Mode() == 2 ? 600u : 3600u)) {
+        last_summary = flip;
+        Args::Summary();
+        std::fprintf(stderr, "SOTC indirect args: %llu reused binds recorded their reads again\n",
+                     static_cast<unsigned long long>(fast_bind_reads));
+    }
+    // The slot about to be used again must be one the GPU is done with.
+    const u64 n = Args::next_slot.load(std::memory_order_relaxed);
+    const Args::Draw& old = Args::slots[n % Args::SlotCount];
+    if (old.used && (old.tick >= scheduler.CurrentTick() || !scheduler.IsFree(old.tick))) {
+        ++Args::missed;
+        return ~0u;
+    }
+    const auto* vs = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
+    const u32 slot = Args::Claim({
+        .indexed = is_indexed,
+        .barrier = barrier,
+        .stride = stride,
+        .max_count = max_count,
+        .bound_indices = is_indexed ? liverpool->DrawRegs().num_indices : 0u,
+        .address = address,
+        .count_address = count_address,
+        .arena_offset = base,
+        .arena_size = buffer->SizeBytes(),
+        .vs_hash = vs ? u64(vs->pgm_hash) : 0,
+        .tick = scheduler.CurrentTick(),
+        .flip = flip,
+        .writer = Args::writes.Find(address, stride),
+    });
+
+    scheduler.EndRendering(); // a copy cannot be recorded inside a render pass
+    const auto cmdbuf = scheduler.CommandBuffer();
+    const u64 dst = u64{slot} * Args::SlotBytes;
+    const u32 bytes = is_indexed ? sizeof(VkDrawIndexedIndirectCommand)
+                                 : sizeof(VkDrawIndirectCommand);
+    const vk::BufferCopy copy{.srcOffset = base, .dstOffset = dst, .size = bytes};
+    cmdbuf.copyBuffer(buffer->Handle(), indirect_args_host->Handle(), copy);
+    runtime.AccessBuffer(buffer, base, bytes, vk::PipelineStageFlagBits2::eCopy,
+                         vk::AccessFlagBits2::eTransferRead);
+    if (count_buffer) {
+        const vk::BufferCopy count_copy{
+            .srcOffset = count_offset, .dstOffset = dst + 5 * sizeof(u32), .size = sizeof(u32)};
+        cmdbuf.copyBuffer(count_buffer->Handle(), indirect_args_host->Handle(), count_copy);
+        runtime.AccessBuffer(count_buffer, count_offset, sizeof(u32),
+                             vk::PipelineStageFlagBits2::eCopy,
+                             vk::AccessFlagBits2::eTransferRead);
+    }
+    // Visible to the host before the draw runs: after a device loss nothing else brings it there.
+    const vk::MemoryBarrier2 to_host{
+        .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+        .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eHost |
+                        vk::PipelineStageFlagBits2::eDrawIndirect,
+        .dstAccessMask = vk::AccessFlagBits2::eHostRead,
+    };
+    cmdbuf.pipelineBarrier2(
+        vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+    return slot;
+}
+
 void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 stride,
                               u32 max_count, VAddr count_address, u16 vertex_sgpr_offset,
                               u16 instance_sgpr_offset, const Pipeline* resolved,
@@ -2991,9 +3072,13 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
         gpu_marker_count = is_indexed ? args.indexed.indexCount : args.plain.vertexCount; // sotc
         gpu_marker_instances = is_indexed ? args.indexed.instanceCount : args.plain.instanceCount;
+        gpu_marker_path = SotcIndirectArgs::PathCpu;
+        gpu_marker_args = arg_address + offset;
+        const bool skip_indirect = SotcIndirectArgs::Skips(
+            SotcIndirectArgs::PathCpu, gpu_marker_count, gpu_marker_instances);
         GpuTimesBefore(cmdbuf, SotcGpuTimes::KDrawIndirect, pipeline); // sotc: SOTC_GPU_TIMES
-        if (SkipsShader(pipeline)) [[unlikely]] {
-            // sotc: SOTC_SKIP_SHADER
+        if (SkipsShader(pipeline) || skip_indirect) [[unlikely]] {
+            // sotc: SOTC_SKIP_SHADER, SOTC_SKIP_INDIRECT
         } else if (is_indexed) {
             const auto& a = args.indexed;
             cmdbuf.drawIndexed(a.indexCount, a.instanceCount, a.firstIndex, a.vertexOffset,
@@ -3062,8 +3147,8 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         buffer_cache.ObtainBuffer(arg_address + offset, stride * max_count, false);
     needs_barrier |= runtime.IsBufferAccessed(buffer, base, stride * max_count);
 
-    const VideoCore::Buffer* count_buffer;
-    u64 count_offset;
+    const VideoCore::Buffer* count_buffer = nullptr;
+    u64 count_offset = 0;
     if (count_address != 0) {
         std::tie(count_buffer, count_offset) = buffer_cache.ObtainBuffer(count_address, 4, false);
         needs_barrier |= runtime.IsBufferAccessed(count_buffer, count_offset, 4);
@@ -3071,6 +3156,13 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 
     if (needs_barrier) {
         runtime.FlushBarriers();
+    }
+    // sotc: after the barrier the draw waits on, so the copy reads what the draw will read.
+    u32 args_slot = ~0u;
+    if (SotcIndirectArgs::On()) [[unlikely]] {
+        args_slot = CaptureIndirectArgs(buffer, base, arg_address + offset, stride, max_count,
+                                        is_indexed, count_buffer, count_offset, count_address,
+                                        pipeline, needs_barrier);
     }
 
     if (fast_bind_hit && fast_bind.clobbers != SotcStats::push_clobbers.load(std::memory_order_relaxed)) {
@@ -3132,9 +3224,16 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         prev.state_token = state_token;
         prev.cmdbuf = cb;
     }
+    gpu_marker_path = SotcIndirectArgs::PathGpu;
+    gpu_marker_args = arg_address + offset;
+    const bool skip_indirect = SotcIndirectArgs::Skips(SotcIndirectArgs::PathGpu, 0, 0);
     GpuTimesBefore(cmdbuf, SotcGpuTimes::KDrawIndirect, pipeline); // sotc: SOTC_GPU_TIMES
-    if (SkipsShader(pipeline)) [[unlikely]] {
-        // sotc: SOTC_SKIP_SHADER
+    if (args_slot != ~0u) [[unlikely]] {
+        SotcIndirectArgs::slots[args_slot].seq = gpu_marker_seq;
+        SotcIndirectArgs::slots[args_slot].skipped = skip_indirect;
+    }
+    if (SkipsShader(pipeline) || skip_indirect) [[unlikely]] {
+        // sotc: SOTC_SKIP_SHADER, SOTC_SKIP_INDIRECT
     } else if (is_indexed) {
         ASSERT(sizeof(VkDrawIndexedIndirectCommand) == stride);
 
@@ -6804,6 +6903,7 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
             return;
         }
     }
+    const SotcIndirectArgs::WriterScope writer{SotcIndirectArgs::WriterFill}; // sotc
     const auto [buffer, offset] = [&] -> std::pair<const VideoCore::Buffer*, u64> {
         if (is_gds) {
             return {buffer_cache.GetGdsBuffer(), address};
@@ -6840,6 +6940,7 @@ void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, b
     }
     SotcStats::dma_gpu_copies.fetch_add(1, std::memory_order_relaxed);
     SotcStats::dma_gpu_bytes.fetch_add(num_bytes, std::memory_order_relaxed);
+    const SotcIndirectArgs::WriterScope writer{SotcIndirectArgs::WriterCopy}; // sotc
     const auto* gds_buffer = buffer_cache.GetGdsBuffer();
     const auto [src_buffer, src_offset] = [&] -> std::pair<const VideoCore::Buffer*, u64> {
         if (src_gds) {
@@ -7720,8 +7821,9 @@ void Rasterizer::GpuMarkerBefore(vk::CommandBuffer cmdbuf, u8 kind, const Pipeli
     gpu_marker_seq = SotcGpuMarkers::Claim(
         kind, hash_main, hash_vs, handle, scheduler.CurrentTick(),
         static_cast<u32>(SotcStats::flip_count.load(std::memory_order_relaxed)), gpu_marker_count,
-        gpu_marker_instances);
-    gpu_marker_count = gpu_marker_instances = 0;
+        gpu_marker_instances, gpu_marker_path, gpu_marker_args);
+    gpu_marker_count = gpu_marker_instances = gpu_marker_path = 0;
+    gpu_marker_args = 0;
     cmdbuf.writeBufferMarkerAMD(vk::PipelineStageFlagBits::eTopOfPipe, buffer, 0, gpu_marker_seq);
 }
 

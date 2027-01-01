@@ -26,6 +26,8 @@
 #include <cstdlib>
 #include <vector>
 
+#include "video_core/sotc_indirect_args.h"
+
 namespace SotcGpuMarkers {
 
 enum Kind : uint32_t { KDraw = 0, KDrawIndirect = 1, KDispatch = 2, KDispatchIndirect = 3 };
@@ -106,6 +108,8 @@ struct Entry {
     uint64_t tick{};     ///< scheduler tick of the submit this command goes into
     uint32_t count{};     ///< indices or vertices (0: read by the GPU, or a dispatch)
     uint32_t instances{};
+    uint32_t path{};      ///< SotcIndirectArgs::Path of an indirect draw
+    uint64_t args{};      ///< guest address of its arguments
 };
 
 inline Entry ring[kRingSize];
@@ -122,7 +126,8 @@ inline bool On() {
 
 /// Claims a number and fills its ring entry; the caller writes the GPU markers with it.
 inline uint32_t Claim(uint32_t kind, uint64_t hash_main, uint64_t hash_vs, uint64_t pipeline,
-                      uint64_t tick, uint32_t flip, uint32_t count, uint32_t instances) {
+                      uint64_t tick, uint32_t flip, uint32_t count, uint32_t instances,
+                      uint32_t path = 0, uint64_t args = 0) {
     uint32_t seq = next_seq.fetch_add(1, std::memory_order_relaxed);
     if (seq == 0) { // after 4 billion commands: 0 means "nothing yet"
         seq = next_seq.fetch_add(1, std::memory_order_relaxed);
@@ -136,6 +141,8 @@ inline uint32_t Claim(uint32_t kind, uint64_t hash_main, uint64_t hash_vs, uint6
     e.tick = tick;
     e.count = count;
     e.instances = instances;
+    e.path = path;
+    e.args = args;
     e.seq.store(seq, std::memory_order_release);
     return seq;
 }
@@ -152,11 +159,22 @@ inline void PrintEntry(const char* what, uint32_t seq) {
     }
     std::fprintf(stderr,
                  "SOTC gpu markers: %s: #%u %s, shader %016llx (vs %016llx), pipeline 0x%llx, "
-                 "submit tick %llu, frame %u, count %u x %u\n",
+                 "submit tick %llu, frame %u, count %u x %u",
                  what, seq, KindName(e.kind), static_cast<unsigned long long>(e.hash_main),
                  static_cast<unsigned long long>(e.hash_vs),
                  static_cast<unsigned long long>(e.pipeline),
                  static_cast<unsigned long long>(e.tick), e.flip, e.count, e.instances);
+    // sotc: 0 x 0 alone does not tell an empty draw (read by the CPU) from one whose count only
+    // the GPU knows (#550).
+    if (e.path == SotcIndirectArgs::PathGpu) {
+        std::fprintf(stderr, ", arguments ON THE GPU at 0x%llx\n",
+                     static_cast<unsigned long long>(e.args));
+    } else if (e.path == SotcIndirectArgs::PathCpu) {
+        std::fprintf(stderr, ", arguments read by the CPU%s\n",
+                     e.count == 0 || e.instances == 0 ? " (EMPTY draw)" : "");
+    } else {
+        std::fprintf(stderr, "\n");
+    }
 }
 
 /// Device-lost report: what the GPU last finished and what it started without finishing.
@@ -185,6 +203,7 @@ inline void Dump() {
                      last);
         PrintEntry("last started", last);
     }
+    SotcIndirectArgs::Dump(finished, started); // sotc: SOTC_INDIRECT_ARGS
     std::fflush(stderr);
 }
 

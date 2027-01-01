@@ -99,6 +99,15 @@ public:
     static bool SkipsShader(const Pipeline* pipeline);
     u32 gpu_marker_count{}; ///< sotc: SOTC_GPU_MARKERS, indices or vertices of the next draw
     u32 gpu_marker_instances{};
+    u32 gpu_marker_path{}; ///< sotc: SotcIndirectArgs::Path of the next draw
+    u64 gpu_marker_args{}; ///< sotc: guest address of its indirect arguments
+    /// sotc: SOTC_INDIRECT_ARGS: copies the arguments the next draw reads to host memory.
+    /// Returns the slot, or ~0u.
+    u32 CaptureIndirectArgs(const VideoCore::Buffer* buffer, u64 base, VAddr address, u32 stride,
+                            u32 max_count, bool is_indexed, const VideoCore::Buffer* count_buffer,
+                            u64 count_offset, VAddr count_address, const Pipeline* pipeline,
+                            bool barrier);
+    std::unique_ptr<VideoCore::Buffer> indirect_args_host; ///< sotc: what it copies into
     u32 gpu_marker_seq{}; ///< sotc: SOTC_GPU_MARKERS, the command between GpuTimesBefore/After
     /// sotc: SOTC_IDLE_FLUSH: the draw thread ran out of work; submits what it recorded.
     void FlushIdle();

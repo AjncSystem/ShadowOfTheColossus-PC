@@ -373,6 +373,12 @@ target_include_directories(mark-history-test PRIVATE shadps4)
 target_compile_options(mark-history-test PRIVATE -UNDEBUG)
 target_link_libraries(mark-history-test PRIVATE Threads::Threads)
 
+# sotc: the checks and the report of SOTC_INDIRECT_ARGS; no game, no GPU.
+add_executable(indirect-args-test EXCLUDE_FROM_ALL ../tests/test_indirect_args.cpp)
+target_include_directories(indirect-args-test PRIVATE shadps4)
+target_compile_options(indirect-args-test PRIVATE -UNDEBUG)
+target_link_libraries(indirect-args-test PRIVATE Threads::Threads)
+
 # sotc: which GPU marks go when a guest stack ends (SOTC_STACK_DROP_GPU); no game, no GPU.
 add_executable(stack-marks-test EXCLUDE_FROM_ALL ../tests/test_stack_marks.cpp)
 target_include_directories(stack-marks-test PRIVATE shadps4)

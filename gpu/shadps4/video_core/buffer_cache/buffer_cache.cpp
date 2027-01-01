@@ -23,6 +23,7 @@
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/memory_tracker.h"
 #include "video_core/sotc_crumbs.h"
+#include "video_core/sotc_indirect_args.h"
 #include "video_core/sotc_stats.h"
 #include "video_core/buffer_cache/bpe_heap_guard.h"
 #include <optional>
@@ -2094,6 +2095,12 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
             device_addr, size, 8, reinterpret_cast<u64>(__builtin_return_address(0)));
         AddGpuModified(device_addr, size, __builtin_return_address(0));
         RecordCurrentWrite(device_addr, size);
+        if (SotcIndirectArgs::On()) [[unlikely]] { // sotc: who wrote the indirect arguments
+            SotcIndirectArgs::writes.Note(SotcIndirectArgs::current_writer,
+                                          device_addr, size,
+                                          SotcStats::current_program.load(std::memory_order_relaxed),
+                                          scheduler.CurrentTick());
+        }
     }
     return {arena, arena->Offset(device_addr)};
 }
@@ -2535,6 +2542,10 @@ bool BufferCache::TryFillThroughFromCpu(VAddr addr, const void* data, u64 size, 
         upload(size);
     }
     RecordCurrentWrite(addr, size);
+    if (SotcIndirectArgs::On()) [[unlikely]] {
+        SotcIndirectArgs::writes.Note(SotcIndirectArgs::WriterFill, addr, size, 0,
+                                      scheduler.CurrentTick());
+    }
     return true;
 }
 
@@ -2982,6 +2993,12 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
         runtime.CopyBuffer(staging.buffer, arena, copies);
         for (const auto& copy : copies) {
             RecordCurrentWrite(arena->cpu_addr + copy.dstOffset, copy.size);
+            if (SotcIndirectArgs::On()) [[unlikely]] {
+                SotcIndirectArgs::writes.Note(SotcIndirectArgs::WriterUpload,
+                                          arena->cpu_addr + copy.dstOffset, copy.size,
+                                          SotcStats::current_program.load(std::memory_order_relaxed),
+                                          scheduler.CurrentTick());
+            }
         }
     }
     if (is_texel_buffer && !is_written) {

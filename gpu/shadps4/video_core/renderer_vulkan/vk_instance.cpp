@@ -359,6 +359,9 @@ void Instance::ReportDeviceFault() const {
         SotcDeviceLostCrumbs();
     }
     SotcGpuMarkers::Dump(); // sotc: the draw the GPU hung in (SOTC_GPU_MARKERS)
+    if (!SotcGpuMarkers::On()) {
+        SotcIndirectArgs::Dump(0, 0); // sotc: SOTC_INDIRECT_ARGS without markers
+    }
     LOG_CRITICAL(Render_Vulkan, "Vulkan device lost");
     if (!device_fault) {
         LOG_CRITICAL(Render_Vulkan, "VK_EXT_device_fault unavailable, no fault details");
